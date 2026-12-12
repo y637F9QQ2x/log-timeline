@@ -8,7 +8,7 @@
     "python3"
   ],
   "description": "Timestamped filterable log console",
-  "longdescription": "Log Timeline records every message Binary Ninja logs (level, logger, log session, thread and stack trace) with a timestamp and shows them as a filterable plain-text timeline.\n\n* **Plugins > Log Timeline > Show Timeline** shows the captured messages; **Show Timeline for Current View** limits them to the open binary, and **Show New Entries** shows what arrived since the last report.\n* **Set Filter...** filters by level, logger globs, message regular expression, session, thread and time range (for example the last five minutes).\n* **Export** saves the filtered timeline as text, CSV, JSON or JSON Lines; **Open Saved Timeline...** and **Open Log File History** read exports and log files back.\n* An optional size-capped, rotating log file keeps the messages on disk.\n\nSettings are under **Log Timeline** in the Settings view. See the README for details.",
+  "longdescription": "Records the messages Binary Ninja logs at or above a minimum level (info by default), with their level, logger, log session, thread, stack trace and a timestamp, and shows them as a filterable plain-text timeline.\n\n## Features\n\n- A bounded in-memory timeline in which every entry keeps a sequence number, its thread id and its stack trace.\n- Filters by level, logger globs, message regular expression, session, thread and time range (for example the last five minutes).\n- Exports to text, CSV, JSON and JSON Lines that open again with the same entries; saved timelines and log files can be opened and filtered too.\n- An optional size-capped log file with numbered backups that is repaired after a crash.\n\n## Usage\n\nUse the commands in `Plugins > Log Timeline`: Show Timeline, Show Timeline for Current View, Show New Entries, Set Filter..., Clear Filter, Pause Capture, Resume Capture, Clear Captured Entries..., Restart Log File, Export, Export for Current View, Open Saved Timeline... and Open Log File History. Reports, exports and imports run in the background with Cancel. Settings are under `Settings > Log Timeline`.",
   "license": {
     "name": "MIT",
     "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
@@ -24,7 +24,7 @@
     "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
   },
   "dependencies": {},
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Kazuma Matsumoto",
   "minimumbinaryninjaversion": 10601
 }

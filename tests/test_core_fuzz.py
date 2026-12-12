@@ -37,7 +37,7 @@ from log_timeline.core.importers import (
 )
 from log_timeline.core.models import LEVELS, MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry
 from log_timeline.core.ringbuffer import RingBuffer
-from log_timeline.core.sink import FileSink
+from log_timeline.files import FileSink
 from log_timeline.core import importers as importers_module
 from log_timeline.core.exporters import to_text
 from log_timeline.core.formatter import escape_text, unescape_text

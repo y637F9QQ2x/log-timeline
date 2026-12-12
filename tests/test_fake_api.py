@@ -151,6 +151,37 @@ def test_settings_values():
         settings.get_bool("g.text")
 
 
+def test_settings_scopes_and_aliases_behave_like_the_core():
+    """What Binary Ninja 6.0 does with a schema's ``"aliases"`` (checked against the real core)."""
+    bn.Settings.values.update({"old.num": 5, "old.flag": True})  # a settings file with keys nobody registered
+    settings = bn.Settings()
+    settings.register_group("g", "Group")
+    schema = {"title": "N", "type": "number", "default": 2, "description": "D", "aliases": ["old.num"]}
+    assert settings.register_setting("g.num", json.dumps(schema))
+    assert bn.Settings.values == {"g.num": 5, "old.flag": True}  # carried over and saved under the new key
+    assert settings.get_integer_with_scope("g.num") == (5, bn.SettingsScope.SettingsUserScope)
+    assert settings.contains("old.num") and settings.get_integer_with_scope("old.num") == (5, bn.SettingsScope.SettingsUserScope)
+    plain = {"title": "F", "type": "boolean", "default": False, "description": "D"}
+    assert settings.register_setting("g.flag", json.dumps(plain))
+    assert settings.get_bool_with_scope("g.flag") == (False, bn.SettingsScope.SettingsDefaultScope)
+    assert not settings.contains("old.flag")  # neither registered nor an alias
+    text = {"title": "S", "type": "string", "default": "x", "description": "D", "aliases": ["old.text"]}
+    assert settings.register_setting("g.text", json.dumps(text))
+    assert settings.get_string_with_scope("old.text") == ("x", bn.SettingsScope.SettingsDefaultScope)
+    assert settings.set_string("old.text", "y", None, bn.SettingsScope.SettingsUserScope)  # an alias names the new key
+    assert bn.Settings.values["g.text"] == "y" and settings.reset("old.text", None, bn.SettingsScope.SettingsUserScope)
+    assert "g.text" not in bn.Settings.values
+    for bad in ("old.num", ["no-dot"], [1]):
+        with pytest.raises(ValueError):
+            settings.register_setting("g.bad", json.dumps({**plain, "aliases": bad}))
+    bn.Settings.honor_aliases = False  # a build without that support
+    bn.Settings.values["old.later"] = 3
+    later = {"title": "L", "type": "number", "default": 1, "description": "D", "aliases": ["old.later"]}
+    assert settings.register_setting("g.later", json.dumps(later))
+    assert settings.get_integer_with_scope("g.later") == (1, bn.SettingsScope.SettingsDefaultScope)
+    assert not settings.contains("old.later") and bn.Settings.values["old.later"] == 3
+
+
 def test_plugin_command_recording_and_validation():
     bn.PluginCommand.register_global("A", "a", lambda: None)
     bn.PluginCommand.register("B", "b", lambda view: None, lambda view: False)

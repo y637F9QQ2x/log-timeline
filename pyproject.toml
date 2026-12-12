@@ -10,6 +10,6 @@ source = ["log_timeline"]
 branch = true
 
 [tool.coverage.report]
-include = ["log_timeline/core/*"]
+include = ["log_timeline/core/*", "log_timeline/files.py"]
 fail_under = 90
 show_missing = true

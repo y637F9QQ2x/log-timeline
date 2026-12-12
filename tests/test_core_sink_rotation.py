@@ -8,11 +8,10 @@ import sys
 import pytest
 from timeline_helpers import make_entry
 
-from log_timeline.core import sink as sink_module
+from log_timeline import files as files_module
 from log_timeline.core.errors import SinkError
-from log_timeline.core.importers import load_file
 from log_timeline.core.models import LogEntry
-from log_timeline.core.sink import MIN_MAX_SIZE, FileSink
+from log_timeline.files import MIN_MAX_SIZE, FileSink, load_file
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to rename an open file")
 
@@ -48,7 +47,7 @@ class Blocker:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *held: str) -> None:
         self.held = set(held)
         self.real = os.replace
-        monkeypatch.setattr(sink_module.os, "replace", self.replace)
+        monkeypatch.setattr(files_module.os, "replace", self.replace)
 
     def replace(self, source: str, target: str) -> None:
         for name in (source, target):
@@ -102,7 +101,7 @@ def test_a_postponed_rotation_is_retried_after_more_data_not_on_every_write(tmp_
             attempts.append(os.path.getsize(path))
         original(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", counting)
+    monkeypatch.setattr(files_module.os, "replace", counting)
     index = 0
     while len(attempts) < 4:
         sink.write(entry(index))
@@ -171,10 +170,10 @@ def test_a_copy_that_fails_for_another_reason_is_a_sink_error(tmp_path, monkeypa
     sink = FileSink(path, MIN_MAX_SIZE, 1)
     Blocker(monkeypatch, path)
 
-    def broken_copy(source: str, target: str) -> None:
+    def broken_copy(source: object, target: object) -> None:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(sink_module.shutil, "copyfile", broken_copy)
+    monkeypatch.setattr(files_module.shutil, "copyfileobj", broken_copy)
     with pytest.raises(SinkError, match="No space left"):
         for index in range(40):
             sink.write(entry(index))
@@ -193,11 +192,11 @@ def test_other_rename_errors_still_stop_the_sink(tmp_path, monkeypatch):
             raise PermissionError(13, "Permission denied", path)  # not a sharing violation
         real(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", refuse)
+    monkeypatch.setattr(files_module.os, "replace", refuse)
     with pytest.raises(SinkError, match="Permission denied"):
         for index in range(9, 20):
             sink.write(entry(index))
-    monkeypatch.setattr(sink_module.os, "replace", real)
+    monkeypatch.setattr(files_module.os, "replace", real)
     shifted = []
 
     def refuse_shift(source: str, target: str) -> None:
@@ -206,7 +205,7 @@ def test_other_rename_errors_still_stop_the_sink(tmp_path, monkeypatch):
             raise OSError(5, "I/O error", source)
         real(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", refuse_shift)
+    monkeypatch.setattr(files_module.os, "replace", refuse_shift)
     with pytest.raises(SinkError, match="I/O error"):
         for index in range(20, 40):
             sink.write(entry(index))
@@ -319,12 +318,269 @@ def test_a_backup_deleted_during_the_rotation_is_a_gap_more(tmp_path, monkeypatc
             os.remove(source)  # another program deletes it right now
         real(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", vanished)
+    monkeypatch.setattr(files_module.os, "replace", vanished)
     while sink.rotations < 3:
         sink.write(entry(index))
         index += 1
     assert sink.is_open and os.path.exists(sink.backup_path(1)) and sink.rotation_postponed is None
     sink.close()
+
+
+# ----------------------------------------------- dropping without deleting
+
+
+def forbid_deletion(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(path: object) -> None:
+        raise AssertionError(f"a rotation deleted {path}")
+
+    monkeypatch.setattr(files_module.os, "remove", refuse)
+    monkeypatch.setattr(files_module.os, "unlink", refuse)
+
+
+def test_rotation_drops_the_oldest_backup_without_deleting_any_file(tmp_path, monkeypatch):
+    forbid_deletion(monkeypatch)
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 3)
+    for index in range(80):
+        sink.write(entry(index))
+    assert sink.rotations >= 6  # every slot was taken several times over
+    sink.close()
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]  # nothing left aside
+    found = numbers(sink)
+    assert found == list(range(found[0], 80))  # the newest entries, in order, without gaps or repeats
+    sizes = [os.path.getsize(name) for name in sink.backup_paths()]
+    assert all(0 < size <= MIN_MAX_SIZE for size in sizes)
+
+
+def test_a_single_backup_is_replaced_by_the_next_one(tmp_path, monkeypatch):
+    forbid_deletion(monkeypatch)
+    path = str(tmp_path / "one.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 1)
+    for index in range(40):
+        sink.write(entry(index))
+    sink.close()
+    assert sink.rotations >= 3 and sorted(os.listdir(tmp_path)) == ["one.log", "one.log.1"]
+    found = numbers(sink)
+    assert found == list(range(found[0], 40))
+
+
+@pytest.mark.parametrize("held", [1, 2, 3])
+def test_any_held_backup_postpones_a_full_rotation_and_loses_nothing(tmp_path, monkeypatch, held):
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 3)
+    index = 0
+    while sink.rotations < 3:  # every slot is taken
+        sink.write(entry(index))
+        index += 1
+    snapshot = {name: read(tmp_path / name) for name in os.listdir(tmp_path) if name != "rot.log"}
+    assert sorted(snapshot) == ["rot.log.1", "rot.log.2", "rot.log.3"]
+    blocker = Blocker(monkeypatch, sink.backup_path(held))
+    while sink.rotation_postponed is None:
+        sink.write(entry(index))
+        index += 1
+    assert f"rot.log.{held} is in use" in sink.rotation_postponed
+    assert {name: read(tmp_path / name) for name in os.listdir(tmp_path) if name != "rot.log"} == snapshot  # the oldest too
+    blocker.held.clear()
+    while sink.rotation_postponed is not None:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]
+    assert numbers(sink) == sorted(set(numbers(sink)))
+
+
+def test_backups_set_aside_by_an_interrupted_shift_go_back_first(tmp_path):
+    # A crash after ".2" was set aside: the shift had not replaced anything yet.
+    (tmp_path / "rot.log.1").write_bytes(b"A\n")
+    (tmp_path / "rot.log.2.shifting").write_bytes(b"B\n")
+    (tmp_path / "rot.log.3").write_bytes(b"C\n")
+    (tmp_path / "rot.log.rotating").write_bytes(b"S\n")
+    with FileSink(tmp_path / "rot.log", MIN_MAX_SIZE, 3) as sink:
+        sink.write(make_entry(0))
+    assert [read(tmp_path / f"rot.log.{index}") for index in (1, 2, 3)] == [b"S\n", b"A\n", b"B\n"]
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]
+
+
+def test_a_shift_interrupted_after_replacing_the_oldest_is_finished_in_order(tmp_path):
+    # A crash after ".2" (B) replaced the oldest (".3") while ".1" (A) was still set aside.
+    (tmp_path / "rot.log.1.shifting").write_bytes(b"A\n")
+    (tmp_path / "rot.log.3").write_bytes(b"B\n")
+    (tmp_path / "rot.log.rotating").write_bytes(b"S\n")
+    with FileSink(tmp_path / "rot.log", MIN_MAX_SIZE, 3) as sink:
+        sink.write(make_entry(0))
+    assert [read(tmp_path / f"rot.log.{index}") for index in (1, 2, 3)] == [b"S\n", b"A\n", b"B\n"]
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]
+
+
+def test_a_set_aside_backup_whose_slot_is_taken_is_left_alone(tmp_path, monkeypatch):
+    forbid_deletion(monkeypatch)
+    (tmp_path / "rot.log.1").write_bytes(b"current\n")
+    (tmp_path / "rot.log.1.shifting").write_bytes(b"stray\n")
+    with FileSink(tmp_path / "rot.log", MIN_MAX_SIZE, 2) as sink:
+        sink.write(make_entry(0))
+    assert read(tmp_path / "rot.log.1") == b"current\n" and read(tmp_path / "rot.log.1.shifting") == b"stray\n"
+
+
+def test_a_backup_set_aside_when_an_undo_failed_goes_back_at_the_next_rotation(tmp_path, monkeypatch):
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 3)
+    index = 0
+    while sink.rotations < 3:
+        sink.write(entry(index))
+        index += 1
+    real = os.replace
+    failures = {"undo": True}
+
+    def failing(source: str, target: str) -> None:
+        if os.fspath(source) == sink.backup_path(1):
+            raise sharing_violation(os.fspath(source))
+        if os.fspath(source) == sink.shifting_path(2) and failures["undo"]:
+            failures["undo"] = False
+            raise OSError(5, "undo failed")  # ".2" stays set aside
+        real(source, target)
+
+    monkeypatch.setattr(files_module.os, "replace", failing)
+    while sink.rotation_postponed is None:
+        sink.write(entry(index))
+        index += 1
+    assert os.path.exists(sink.shifting_path(2)) and not os.path.exists(sink.backup_path(2))
+    monkeypatch.setattr(files_module.os, "replace", real)
+    while sink.rotation_postponed is not None:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]
+    assert numbers(sink) == sorted(set(numbers(sink)))
+
+
+def copies(directory: object) -> list[str]:
+    return sorted(name for name in os.listdir(directory) if name.endswith(".copying"))  # type: ignore[call-overload]
+
+
+def test_a_copy_rotation_leaves_files_it_did_not_create_alone(tmp_path, monkeypatch):
+    path = str(tmp_path / "rot.log")
+    stale = [tmp_path / "rot.log.copying", tmp_path / "rot.log.00ff00ff00ff00ff.copying"]  # left by crashes
+    for name in stale:
+        name.write_bytes(b"partial copy\n")
+    sink = FileSink(path, MIN_MAX_SIZE, 2)
+    Blocker(monkeypatch, path)
+    for index in range(40):
+        sink.write(entry(index))
+    assert sink.rotations > 0  # copied and truncated, under fresh names
+    sink.close()
+    assert copies(tmp_path) == sorted(os.path.basename(name) for name in stale)
+    assert all(read(name) == b"partial copy\n" for name in stale)
+    assert numbers(sink) == sorted(numbers(sink)) and numbers(sink)[-1] == 39
+
+
+def test_a_copy_that_cannot_be_moved_into_place_is_removed_again(tmp_path, monkeypatch):
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 2)
+    index = 0
+    while sink.rotations < 2:
+        sink.write(entry(index))
+        index += 1
+    (tmp_path / "rot.log.copying").write_bytes(b"not ours\n")
+    removed = []
+    real_remove = os.remove
+    monkeypatch.setattr(files_module.os, "remove", lambda name: removed.append(os.fspath(name)) or real_remove(name))
+    Blocker(monkeypatch, path, sink.backup_path(1))
+    for _ in range(30):
+        sink.write(entry(index))
+        index += 1
+    assert sink.is_open and sink.rotation_postponed is not None
+    assert removed and all(name.endswith(".copying") and name != path + ".copying" for name in removed)
+    assert copies(tmp_path) == ["rot.log.copying"] and read(tmp_path / "rot.log.copying") == b"not ours\n"
+    sink.close()
+
+
+def test_a_copy_never_writes_through_a_name_that_is_taken(tmp_path, monkeypatch):
+    path = str(tmp_path / "rot.log")
+    taken, free = b"\x00" * 8, b"\x01" * 8
+    planted = f"{path}.{taken.hex()}.copying"
+    with open(planted, "wb") as handle:
+        handle.write(b"someone else's file\n")
+    names = [taken, free]
+    real_urandom = os.urandom
+    monkeypatch.setattr(files_module.os, "urandom", lambda count: names.pop(0) if count == 8 and names else real_urandom(count))
+    sink = FileSink(path, MIN_MAX_SIZE, 2)
+    Blocker(monkeypatch, path)
+    index = 0
+    while sink.rotations == 0:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    assert read(planted) == b"someone else's file\n" and copies(tmp_path) == [os.path.basename(planted)]
+    assert numbers(sink) == list(range(index))  # the copy (under the free name) became backup 1
+
+
+def test_a_copy_fails_when_every_name_is_taken(tmp_path, monkeypatch):
+    path = str(tmp_path / "rot.log")
+    taken = b"\x00" * 8
+    planted = f"{path}.{taken.hex()}.copying"
+    with open(planted, "wb") as handle:
+        handle.write(b"someone else's file\n")
+    real_urandom = os.urandom
+    monkeypatch.setattr(files_module.os, "urandom", lambda count: taken if count == 8 else real_urandom(count))
+    sink = FileSink(path, MIN_MAX_SIZE, 2)
+    Blocker(monkeypatch, path)
+    with pytest.raises(SinkError, match="cannot write"):
+        for index in range(40):
+            sink.write(entry(index))
+    assert read(planted) == b"someone else's file\n" and copies(tmp_path) == [os.path.basename(planted)]
+
+
+def test_a_backup_deleted_while_a_full_set_shifts_is_one_backup_less(tmp_path, monkeypatch):
+    path = tmp_path / "rot.log"
+    sink = FileSink(path, MIN_MAX_SIZE, 3)
+    index = 0
+    while sink.rotations < 3:
+        sink.write(entry(index))
+        index += 1
+    real = os.replace
+
+    def vanished(source: str, target: str) -> None:
+        if os.fspath(source) == sink.backup_path(1) and os.fspath(target) == sink.shifting_path(1):
+            os.remove(source)  # another program deletes it right now
+        real(source, target)
+
+    monkeypatch.setattr(files_module.os, "replace", vanished)
+    while sink.rotations < 4:
+        sink.write(entry(index))
+        index += 1
+    monkeypatch.setattr(files_module.os, "replace", real)
+    sink.close()
+    assert sink.rotation_postponed is None
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.3"]  # ".2" is the gap it left
+    assert numbers(sink) == sorted(set(numbers(sink)))
+
+
+def test_a_set_aside_backup_that_cannot_go_back_at_once_is_retried(tmp_path, monkeypatch):
+    (tmp_path / "rot.log.1").write_bytes(b"A\n")
+    (tmp_path / "rot.log.2.shifting").write_bytes(b"B\n")
+    (tmp_path / "rot.log.3").write_bytes(b"C\n")
+    blocker = Blocker(monkeypatch, str(tmp_path / "rot.log.2.shifting"))
+    sink = FileSink(tmp_path / "rot.log", MIN_MAX_SIZE, 3)
+    sink.write(make_entry(0))  # opening tries to put it back, and cannot yet
+    assert os.path.exists(tmp_path / "rot.log.2.shifting")
+    blocker.held.clear()
+    index = 0
+    while sink.rotations == 0:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    assert sorted(os.listdir(tmp_path)) == ["rot.log", "rot.log.1", "rot.log.2", "rot.log.3"]
+    assert read(tmp_path / "rot.log.3") == b"B\n" and read(tmp_path / "rot.log.2") == b"A\n"  # in order; "C" dropped
+
+
+def test_a_temporary_file_that_cannot_be_opened_is_removed_again(tmp_path, monkeypatch):
+    def failing_fdopen(descriptor: int, mode: str) -> None:
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(files_module.os, "fdopen", failing_fdopen)
+    with pytest.raises(SinkError, match="Too many open files"):
+        files_module.write_text_atomic(tmp_path / "export.txt", "x")
+    assert os.listdir(tmp_path) == []  # the file it had just created is gone again
 
 
 def test_a_rotation_whose_undo_fails_still_reports_the_first_error(tmp_path, monkeypatch):
@@ -345,7 +601,7 @@ def test_a_rotation_whose_undo_fails_still_reports_the_first_error(tmp_path, mon
             raise OSError(5, "undo failed")  # undoing the shift of .2 fails too
         real(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", failing)
+    monkeypatch.setattr(files_module.os, "replace", failing)
     while sink.rotation_postponed is None:
         sink.write(entry(index))
         index += 1

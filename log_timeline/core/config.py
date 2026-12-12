@@ -6,6 +6,11 @@ registers it with Binary Ninja (:meth:`SettingSpec.schema`) and
 :class:`Config`.  Values of the wrong type fall back to the default and numbers are
 clamped into range; each correction is reported as a human-readable problem string
 instead of an exception.
+
+Every key is ``<GROUP>.<name>``.  Version 1.0.0 used the group :data:`LEGACY_GROUP`;
+each setting names its old key in :attr:`SettingSpec.aliases` (the ``"aliases"``
+schema property, Binary Ninja's way to rename a setting), so a value stored under
+the old key is carried over to the new one.
 """
 
 from __future__ import annotations
@@ -16,12 +21,13 @@ from typing import Any, Callable, Mapping
 
 from .models import normalize_level, short_repr
 from .ringbuffer import MAX_CAPACITY
-from .sink import LINE_FORMATS, MAX_MAX_SIZE, MAX_ROTATION_COUNT, MIN_MAX_SIZE
+from .logrecords import LINE_FORMATS, MAX_MAX_SIZE, MAX_ROTATION_COUNT, MIN_MAX_SIZE
 
 __all__ = [
     "Config",
     "GROUP",
     "GROUP_TITLE",
+    "LEGACY_GROUP",
     "MEMORY_BUDGET_CHARS",
     "PRECISION_DIGITS",
     "SETTINGS",
@@ -30,7 +36,10 @@ __all__ = [
     "TIMESTAMP_PRECISIONS",
 ]
 
-GROUP = "logTimeline"
+GROUP = "log_timeline"
+"""The settings group, named after the plugin's package; every key is ``<GROUP>.<name>``."""
+LEGACY_GROUP = "logTimeline"
+"""The settings group of version 1.0.0; its keys are the aliases of the current ones."""
 GROUP_TITLE = "Log Timeline"
 TIMESTAMP_FORMATS = ("local", "utc", "relative")
 TIMESTAMP_PRECISIONS = ("milliseconds", "microseconds")
@@ -60,6 +69,8 @@ class SettingSpec:
     choices: tuple[str, ...] | None = None
     choice_descriptions: tuple[str, ...] | None = None
     canonical: Callable[[str], str] | None = None
+    aliases: tuple[str, ...] = ()
+    """Older keys of this setting; a value stored under one of them is carried over."""
 
     def schema(self) -> dict[str, Any]:
         """The JSON schema object passed to ``Settings.register_setting``."""
@@ -78,6 +89,8 @@ class SettingSpec:
             result["enum"] = list(self.choices)
         if self.choice_descriptions is not None:
             result["enumDescriptions"] = list(self.choice_descriptions)
+        if self.aliases:
+            result["aliases"] = list(self.aliases)
         return result
 
     @property
@@ -120,10 +133,35 @@ class SettingSpec:
             return default, f"{self.key}: the value contains a NUL character, using {default!r}"
         return text, None
 
+    def storable(self, raw: object) -> bool | int | str | None:
+        """``raw`` as a value this setting can store with the same meaning, or ``None``.
+
+        Used when a value stored under an old key is carried over: a number is clamped
+        into range and a choice is spelled as in :attr:`choices`, exactly as
+        :meth:`coerce` reads them; a value of the wrong type gives ``None`` (the
+        default applies, as it did for ``raw``).
+        """
+        value, problem = self.coerce(raw)
+        if problem is None:
+            return raw.strip().lower() if self.choices is not None and isinstance(raw, str) else value
+        if (
+            self.kind == "number"
+            and isinstance(raw, (int, float))
+            and not isinstance(raw, bool)
+            and float(raw).is_integer()
+        ):
+            return value  # clamped into range
+        return None
+
+
+def _setting(name: str, **fields: Any) -> SettingSpec:
+    """The setting ``<GROUP>.<name>``, which also answers to its key of version 1.0.0."""
+    return SettingSpec(key=f"{GROUP}.{name}", aliases=(f"{LEGACY_GROUP}.{name}",), **fields)
+
 
 SETTINGS: tuple[SettingSpec, ...] = (
-    SettingSpec(
-        key=f"{GROUP}.captureOnStartup",
+    _setting(
+        "captureOnStartup",
         attribute="capture_on_startup",
         kind="boolean",
         default=True,
@@ -131,8 +169,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         description="Start capturing log messages as soon as the plugin is loaded. "
         "When off, capture starts with Log Timeline > Resume Capture.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.capacity",
+    _setting(
+        "capacity",
         attribute="capacity",
         kind="number",
         default=10_000,
@@ -142,8 +180,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         description="Most entries kept in memory. When the timeline is full the oldest entries are evicted "
         "(lowering it evicts the oldest entries right away).",
     ),
-    SettingSpec(
-        key=f"{GROUP}.minimumLevel",
+    _setting(
+        "minimumLevel",
         attribute="minimum_level",
         kind="string",
         default="info",
@@ -159,8 +197,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Minimum Level",
         description="Messages below this level are not captured.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.includeStackTraces",
+    _setting(
+        "includeStackTraces",
         attribute="include_stack_traces",
         kind="boolean",
         default=True,
@@ -168,8 +206,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         description="Show the stack trace Binary Ninja attaches to some messages in reports, text exports and a "
         "text log file. Traces are always captured and kept in CSV, JSON and JSON Lines exports.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.timestampFormat",
+    _setting(
+        "timestampFormat",
         attribute="timestamp_format",
         kind="string",
         default="local",
@@ -182,8 +220,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Timestamp Format",
         description="How timestamps are shown in timeline reports and text exports.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.timestampPrecision",
+    _setting(
+        "timestampPrecision",
         attribute="timestamp_precision",
         kind="string",
         default="milliseconds",
@@ -195,8 +233,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Timestamp Precision",
         description="Decimals of the seconds in reports and text exports (a text log file always has microseconds).",
     ),
-    SettingSpec(
-        key=f"{GROUP}.showThreads",
+    _setting(
+        "showThreads",
         attribute="show_threads",
         kind="boolean",
         default=False,
@@ -204,8 +242,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         description="Show the id of the thread that logged each message (e.g. T1234) in reports, text exports "
         "and a text log file. The id is always captured and kept in CSV, JSON and JSON Lines exports.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.reportLimit",
+    _setting(
+        "reportLimit",
         attribute="report_limit",
         kind="number",
         default=10_000,
@@ -214,25 +252,26 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Report Entry Limit",
         description="Most entries shown in one timeline report (the newest matching ones). Exports are not limited.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.fileSink.enabled",
+    _setting(
+        "fileSink.enabled",
         attribute="file_sink_enabled",
         kind="boolean",
         default=False,
         title="Write Log File",
         description="Also append every captured entry to a size-capped, rotating log file.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.fileSink.path",
+    _setting(
+        "fileSink.path",
         attribute="file_sink_path",
         kind="string",
         default="",
         title="Log File Path",
         description="Empty: log-timeline/timeline.log (timeline.jsonl for JSON Lines) in the Binary Ninja user folder. "
+        "A relative path is relative to the Binary Ninja user folder. "
         "When another Binary Ninja process already writes the file, this one writes <name>.<process id> next to it.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.fileSink.format",
+    _setting(
+        "fileSink.format",
         attribute="file_sink_format",
         kind="string",
         default="text",
@@ -244,8 +283,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Log File Format",
         description="Record format of the log file. Both formats can be opened with Open Saved Timeline.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.fileSink.maxBytes",
+    _setting(
+        "fileSink.maxBytes",
         attribute="file_sink_max_bytes",
         kind="number",
         default=5 * 1024 * 1024,
@@ -254,8 +293,8 @@ SETTINGS: tuple[SettingSpec, ...] = (
         title="Log File Size Limit",
         description="Rotate the log file before a record would make it larger than this many bytes.",
     ),
-    SettingSpec(
-        key=f"{GROUP}.fileSink.rotationCount",
+    _setting(
+        "fileSink.rotationCount",
         attribute="file_sink_rotation_count",
         kind="number",
         default=3,

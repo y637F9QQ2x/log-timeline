@@ -13,9 +13,11 @@ from log_timeline.core.exporters import (
     FORMAT_NAME,
     FORMAT_VERSION,
     FORMULA_PREFIXES,
+    TextStyle,
     csv_field,
     entry_to_dict,
     json_line,
+    render_newest,
     to_csv,
     to_json,
     to_jsonl,
@@ -229,3 +231,27 @@ def test_load_entries_detects_every_export(fmt, writer):
     entries = [make_entry(index) for index in range(4)]
     result = load_entries(writer(entries).encode("utf-8"))
     assert result.format == fmt and result.entries == entries
+
+
+def test_render_newest_keeps_the_newest_entries_within_the_budget():
+    entries = [LogEntry(float(index), "info", "a", f"{index:04d}" + "x" * 96) for index in range(2500)]
+    style = TextStyle()
+    records = [style.render(entry) + "\n" for entry in entries]
+    assert len(set(map(len, records))) == 1
+    size = len(records[0])
+    seen = []
+    pieces, left_out = render_newest(entries, style, max_chars=10 * size + size // 2, progress=lambda d, t: seen.append((d, t)))
+    assert pieces == records[-10:] and left_out == 2490  # the newest ten, in their original order
+    assert seen == [(0, 2500), (2500, 2500)]
+    pieces, left_out = render_newest(entries, style, max_chars=10**9)
+    assert pieces == records and left_out == 0
+    seen.clear()
+    render_newest(entries, style, max_chars=10**9, progress=lambda d, t: seen.append(d))
+    assert seen == [0, 1000, 2000, 2500]
+
+
+def test_render_newest_always_keeps_one_entry():
+    entries = [LogEntry(0.0, "info", message="old"), LogEntry(1.0, "info", message="n" * 5000)]
+    pieces, left_out = render_newest(entries, TextStyle(), max_chars=10)
+    assert len(pieces) == 1 and "n" * 5000 in pieces[0] and left_out == 1
+    assert render_newest([], TextStyle(), max_chars=10) == ([], 0)

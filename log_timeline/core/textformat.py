@@ -23,7 +23,7 @@ from datetime import date
 
 from .errors import ParseError
 from .formatter import CONTINUATION_INDENT, TRACE_PREFIX, unescape_text
-from .models import LogEntry, MAX_TIMESTAMP, MIN_TIMESTAMP
+from .models import MAX_MESSAGE_CHARS, MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry, truncate_message
 
 __all__ = ["ORIGIN_LABEL", "RECORD", "TextRecordBuilder", "parse_iso_time", "parse_record_start"]
 
@@ -91,7 +91,7 @@ def _stable(whole: int, fraction: str) -> float:
 
 def _parse_relative(text: str, origin: float | None) -> float:
     found = _RELATIVE.fullmatch(text)
-    if found is None:  # pragma: no cover - RECORD only lets valid relative times through
+    if found is None:  # RECORD allows any number of digits, this at most 14
         raise ParseError(f"invalid relative time {text!r}")
     if origin is None:
         raise ParseError(f"the relative time {text} needs a '# {ORIGIN_LABEL} <time>' header line")
@@ -132,14 +132,22 @@ def parse_record_start(line: str, origin: float | None) -> tuple[dict[str, objec
 
 
 class TextRecordBuilder:
-    """Collects the lines of one record and turns them into a :class:`LogEntry`."""
+    """Collects the lines of one record and turns them into a :class:`LogEntry`.
 
-    __slots__ = ("_blank", "_fields", "_message", "_trace", "line")
+    Only as much text is kept as an entry can hold: once the message (or the stack
+    trace) is longer than :data:`~.models.MAX_MESSAGE_CHARS`, further lines are only
+    counted.  A record of any size therefore costs bounded memory, and the entry is
+    the same as the one built from every line (with the same truncation marker).
+    """
+
+    __slots__ = ("_blank", "_fields", "_message", "_message_len", "_trace", "_trace_len", "line")
 
     def __init__(self, fields: dict[str, object], first: str, line: int) -> None:
         self._fields = fields
         self._message = [first]
+        self._message_len = len(first)  # characters of the whole message so far (lines joined with LF)
         self._trace: list[str] = []
+        self._trace_len = -1  # no trace line yet
         self._blank = 0
         self.line = line
 
@@ -150,27 +158,44 @@ class TextRecordBuilder:
             return
         if text == TRACE_PREFIX or text.startswith(TRACE_PREFIX + " "):
             self._blank = 0
-            self._trace.append(unescape_text(text[len(TRACE_PREFIX) + 1 :]))
+            line = unescape_text(text[len(TRACE_PREFIX) + 1 :])
+            if self._trace_len <= MAX_MESSAGE_CHARS:
+                self._trace.append(line)
+            self._trace_len += 1 + len(line)
             return
         if text.startswith(CONTINUATION_INDENT):
-            if self._trace:
+            if self._trace_len >= 0:
                 raise ParseError("a message line follows the stack trace")
-            self._message.extend([""] * self._blank)
-            self._blank = 0
-            self._message.append(unescape_text(text[len(CONTINUATION_INDENT) :]))
+            if self._blank:
+                room = max(0, MAX_MESSAGE_CHARS + 1 - self._message_len)
+                self._message.extend([""] * min(self._blank, room))
+                self._message_len += self._blank
+                self._blank = 0
+            line = unescape_text(text[len(CONTINUATION_INDENT) :])
+            if self._message_len <= MAX_MESSAGE_CHARS:
+                self._message.append(line)
+            self._message_len += 1 + len(line)
             return
         raise ParseError("not a timeline record: the line is neither a record start nor indented")
 
     def build(self) -> LogEntry:
+        # What is kept is always at least the first MAX_MESSAGE_CHARS + 1 characters of a
+        # longer text, so the marker counts exactly what LogEntry would have dropped.
+        message = "\n".join(self._message)
+        if self._message_len > MAX_MESSAGE_CHARS:
+            message = truncate_message(message, self._message_len)
+        trace = "\n".join(self._trace)
+        if self._trace_len > MAX_MESSAGE_CHARS:
+            trace = truncate_message(trace, self._trace_len)
         try:
             return LogEntry(
                 self._fields["timestamp"],  # type: ignore[arg-type]
                 self._fields["level"],  # type: ignore[arg-type]
                 self._fields["logger"],  # type: ignore[arg-type]
-                "\n".join(self._message),
+                message,
                 self._fields["session"],  # type: ignore[arg-type]
                 thread=self._fields["thread"],  # type: ignore[arg-type]
-                stack_trace="\n".join(self._trace),
+                stack_trace=trace,
             )
         except (TypeError, ValueError) as exc:
             raise ParseError(str(exc), line=self.line) from None

@@ -51,6 +51,7 @@ __all__ = [
     "levels_at_or_above",
     "normalize_level",
     "short_repr",
+    "truncate_message",
 ]
 
 LEVELS: tuple[str, ...] = ("DEBUG", "INFO", "WARNING", "ERROR", "ALERT")
@@ -182,24 +183,41 @@ def _replace_surrogates(text: str) -> str:
 
 
 def clean_label(value: object, limit: int, name: str = "label") -> str:
-    """A single-line, UTF-8-safe version of ``value`` cut to ``limit`` characters."""
+    """A single-line, UTF-8-safe version of ``value`` cut to ``limit`` characters.
+
+    The value is cut first: both replacements map one character to one character,
+    so the result is the same, and a huge value is never scanned as a whole.
+    """
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a str, not {type(value).__name__}")
-    text = _replace_surrogates(value)
+    text = _replace_surrogates(value[:limit])
     if _LABEL_CONTROLS.search(text) is not None:
         text = _LABEL_CONTROLS.sub(" ", text)
-    return text[:limit]
+    return text
+
+
+def truncate_message(prefix: str, total: int) -> str:
+    """The stored form of a message of ``total`` characters that starts with ``prefix``.
+
+    ``prefix`` must hold at least the first ``MAX_MESSAGE_CHARS - 64`` characters of
+    the message (more are ignored).  They are kept, followed by a marker that says how
+    many characters were dropped.
+    """
+    keep = MAX_MESSAGE_CHARS - _TRUNCATION_RESERVE
+    return prefix[:keep] + _TRUNCATION_MARKER.format(total - keep)
 
 
 def clean_message(value: object, name: str = "message") -> str:
-    """A UTF-8-safe version of ``value`` of at most :data:`MAX_MESSAGE_CHARS` characters."""
+    """A UTF-8-safe version of ``value`` of at most :data:`MAX_MESSAGE_CHARS` characters.
+
+    A long value is cut before it is cleaned (the replacement of surrogates maps one
+    character to one character), so only the part that is kept is ever scanned.
+    """
     if not isinstance(value, str):
         raise TypeError(f"{name} must be a str, not {type(value).__name__}")
-    text = _replace_surrogates(value)
-    if len(text) > MAX_MESSAGE_CHARS:
-        keep = MAX_MESSAGE_CHARS - _TRUNCATION_RESERVE
-        text = text[:keep] + _TRUNCATION_MARKER.format(len(text) - keep)
-    return text
+    if len(value) > MAX_MESSAGE_CHARS:
+        return truncate_message(_replace_surrogates(value[: MAX_MESSAGE_CHARS - _TRUNCATION_RESERVE]), len(value))
+    return _replace_surrogates(value)
 
 
 @dataclass(frozen=True, slots=True)

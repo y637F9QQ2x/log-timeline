@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import tracemalloc
 
 import pytest
 from timeline_helpers import TRICKY, random_entries
@@ -11,7 +12,7 @@ from log_timeline.core.errors import LimitError, ParseError
 from log_timeline.core.exporters import TextStyle, iter_text, text_header, to_text
 from log_timeline.core.formatter import RECORD_START, escape_text, format_absolute, format_entry, unescape_text
 from log_timeline.core.importers import from_text, load_entries, read_text
-from log_timeline.core.models import MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry
+from log_timeline.core.models import MAX_MESSAGE_CHARS, MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry
 from log_timeline.core.textformat import TextRecordBuilder, parse_iso_time, parse_record_start
 
 BS = "\\"
@@ -28,7 +29,7 @@ def normalised(text: str) -> str:
 @pytest.mark.parametrize(
     "text, escaped",
     [
-        ("C:" + BS + "Users" + BS + "x", "C:" + BS + "Users" + BS + "x"),  # ordinary backslashes stay readable
+        ("C:" + BS + "work" + BS + "x", "C:" + BS + "work" + BS + "x"),  # ordinary backslashes stay readable
         (BS + "x41", BS * 2 + "x41"),  # text that looks like an escape is protected
         (BS + "u0041", BS * 2 + "u0041"),
         (BS + "U00000041", BS * 2 + "U00000041"),
@@ -286,3 +287,74 @@ def test_lenient_reading_skips_records_whose_fields_are_invalid():
     result = read_text(text, lenient=True)
     assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 1
     assert "thread" in (result.first_problem or "")
+
+
+# ------------------------------------------------------ bounded record builder
+
+FIELDS = {"timestamp": 0.0, "level": "INFO", "logger": "a", "session": "0", "thread": None}
+
+
+def test_the_builder_counts_blank_lines_without_storing_them():
+    builder = TextRecordBuilder(dict(FIELDS), "m", 1)
+    builder._blank = 2**40  # as if 2**40 blank lines had been read: never expanded into a list
+    builder.add("    x")
+    assert len(builder._message) <= MAX_MESSAGE_CHARS + 2
+    message = builder.build().message
+    assert len(message) <= MAX_MESSAGE_CHARS
+    assert message.endswith(f" [truncated: {2**40 + 3 - 65472} more characters]")
+
+
+@pytest.mark.parametrize("trace", [False, True], ids=["message", "trace"])
+def test_the_builder_keeps_only_what_an_entry_can_hold_and_builds_the_same_entry(trace):
+    lines = [f"{index:03d}" + "y" * 996 + BS + "u200b" for index in range(300)]  # 1,000 characters once unescaped
+    unescaped = [unescape_text(line) for line in lines]
+    assert all(len(line) == 1000 for line in unescaped)
+    builder = TextRecordBuilder(dict(FIELDS), "first", 1)
+    for line in lines:
+        builder.add(("    | " if trace else "    ") + line)
+    if trace:
+        expected = LogEntry(0.0, "INFO", "a", "first", "0", stack_trace="\n".join(unescaped))
+    else:
+        expected = LogEntry(0.0, "INFO", "a", "\n".join(["first"] + unescaped), "0")
+    assert builder.build() == expected
+    kept = builder._trace if trace else builder._message
+    assert len("\n".join(kept)) <= MAX_MESSAGE_CHARS + 1001
+
+
+def test_the_builder_keeps_blank_lines_inside_a_message_exactly():
+    for blanks in (1, 3):
+        builder = TextRecordBuilder(dict(FIELDS), "a" * (MAX_MESSAGE_CHARS - 2), 1)
+        for _ in range(blanks):
+            builder.add("")
+        builder.add("    z")
+        builder.add("")  # a trailing blank line is dropped
+        message = "a" * (MAX_MESSAGE_CHARS - 2) + "\n" * (blanks + 1) + "z"
+        assert builder.build() == LogEntry(0.0, "INFO", "a", message, "0")
+
+
+def test_a_record_with_100000_continuation_lines_needs_little_memory():
+    data = ("1970-01-01T00:00:00.000Z INFO    #0 [a] first\n" + ("    " + "w" * 100 + "\n") * 100_000).encode("utf-8")
+    tracemalloc.start()
+    try:
+        (entry,) = read_text(data).entries
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    total = len("first") + 100_000 * 101
+    assert entry.message.endswith(f" [truncated: {total - 65472} more characters]")
+    assert peak < 4 * 1024 * 1024  # every line used to be kept: more than 20 MB
+
+
+# ------------------------------------------------------ relative times
+
+
+def test_a_relative_time_with_too_many_digits_is_a_parse_error():
+    line = "+123456789012345s INFO #0 [x] m"
+    assert RECORD_START.match(line) is not None  # it looks like a record start ...
+    with pytest.raises(ParseError, match="invalid relative time"):
+        parse_record_start(line, 0.0)  # ... but its time is invalid
+    text = "# Time origin: 1970-01-01T00:00:00Z\n" + line + "\n1970-01-01T00:00:01.000Z INFO    #0 [a] ok\n"
+    with pytest.raises(ParseError, match="line 2: invalid relative time"):
+        read_text(text)
+    result = read_text(text, lenient=True)
+    assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 1

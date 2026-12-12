@@ -19,11 +19,11 @@ import binaryninja as bn
 import pytest
 
 from log_timeline import bn_adapter as adapter
-from log_timeline.core.config import SETTINGS
+from log_timeline.core.config import GROUP, GROUP_TITLE, LEGACY_GROUP, SETTINGS
 from log_timeline.core.errors import SinkError
 from log_timeline.core.models import LogEntry
 from log_timeline.core.ringbuffer import RingBuffer
-from log_timeline.core.sink import FileSink
+from log_timeline.files import FileSink
 
 core = bn._binaryninjacore
 
@@ -104,6 +104,12 @@ def test_session_and_name_of_views(tmp_path):
         broken = types.SimpleNamespace(file=types.SimpleNamespace(session_id=session, filename=None))
         assert adapter.session_of_view(broken) is None
         assert adapter.view_name(broken) == ""
+
+
+@pytest.mark.parametrize("filename", ["C:\\work\\sample.exe", "/tmp/x/sample.exe", "D:/mixed\\dirs/sample.exe", "sample.exe"])
+def test_view_names_drop_the_directory_on_every_platform(filename):
+    view = bn.FakeBinaryView(b"", file=bn.FakeFileMetadata(filename))
+    assert adapter.view_name(view) == "sample.exe"
 
 
 # ------------------------------------------------------------- the core API
@@ -457,26 +463,104 @@ def test_concurrent_logging_from_many_threads(capture, buffer):
 
 def register_specs() -> None:
     settings = bn.Settings()
-    settings.register_group("logTimeline", "Log Timeline")
+    settings.register_group(GROUP, GROUP_TITLE)
     for spec in SETTINGS:
         settings.register_setting(spec.key, json.dumps(spec.schema()))
 
 
 def test_read_settings_returns_typed_values():
     register_specs()
-    bn.Settings().set_integer("logTimeline.capacity", 500)
+    bn.Settings().set_integer("log_timeline.capacity", 500)
     values = adapter.read_settings(SETTINGS)
-    assert values["logTimeline.capacity"] == 500
-    assert values["logTimeline.captureOnStartup"] is True
-    assert values["logTimeline.minimumLevel"] == "info"
+    assert values["log_timeline.capacity"] == 500
+    assert values["log_timeline.captureOnStartup"] is True
+    assert values["log_timeline.minimumLevel"] == "info"
     assert set(values) == {spec.key for spec in SETTINGS}
 
 
 def test_read_settings_skips_what_cannot_be_read():
     assert adapter.read_settings(SETTINGS) == {}  # nothing registered
     register_specs()
-    bn.Settings.values["logTimeline.capacity"] = "not a number"
-    assert "logTimeline.capacity" not in adapter.read_settings(SETTINGS)
+    bn.Settings.values["log_timeline.capacity"] = "not a number"
+    assert "log_timeline.capacity" not in adapter.read_settings(SETTINGS)
+
+
+# ------------------------------------------------- settings of version 1.0.0
+
+
+def register_old_specs(**values: object) -> None:
+    """Register the settings exactly as version 1.0.0 did (group logTimeline) and store user values."""
+    settings = bn.Settings()
+    settings.register_group(LEGACY_GROUP, GROUP_TITLE)
+    for spec in SETTINGS:
+        schema = spec.schema()
+        del schema["aliases"]
+        settings.register_setting(spec.aliases[0], json.dumps(schema))
+    for name, value in values.items():
+        bn.Settings.values[f"{LEGACY_GROUP}.{name}"] = value
+
+
+def test_values_saved_under_the_old_keys_are_carried_over_on_registration():
+    # A settings file of 1.0.0: values under keys nobody registers any more.
+    bn.Settings.values.update({"logTimeline.capacity": 500, "logTimeline.minimumLevel": "warning", "other.key": 1})
+    register_specs()  # the "aliases" schema property carries them over, as Binary Ninja does
+    values = adapter.read_settings(SETTINGS)
+    assert values["log_timeline.capacity"] == 500 and values["log_timeline.minimumLevel"] == "warning"
+    assert "logTimeline.capacity" not in bn.Settings.values and bn.Settings.values["other.key"] == 1
+    assert adapter.migrate_settings(SETTINGS) == []  # nothing left to do
+
+
+def test_values_of_old_keys_that_are_still_registered_are_copied_once():
+    bn.Settings.honor_aliases = False  # a build that ignores "aliases"
+    register_old_specs(capacity=500, minimumLevel=" Warning ", showThreads=True, **{"fileSink.path": "logs/t.log"})
+    register_specs()
+    assert adapter.read_settings(SETTINGS)["log_timeline.capacity"] == 10_000  # not carried over by the build
+    migrated = adapter.migrate_settings(SETTINGS)
+    assert migrated == [
+        "log_timeline.capacity",
+        "log_timeline.minimumLevel",
+        "log_timeline.showThreads",
+        "log_timeline.fileSink.path",
+    ]
+    values = adapter.read_settings(SETTINGS)
+    assert values["log_timeline.capacity"] == 500
+    assert values["log_timeline.minimumLevel"] == "warning"  # spelled as the enum
+    assert values["log_timeline.showThreads"] is True
+    assert values["log_timeline.fileSink.path"] == "logs/t.log"
+    assert values["log_timeline.captureOnStartup"] is True  # never set: still the default
+    assert not any(key.startswith(LEGACY_GROUP + ".") for key in bn.Settings.values)  # the old values were reset
+    snapshot = dict(bn.Settings.values)
+    assert adapter.migrate_settings(SETTINGS) == []  # idempotent
+    assert bn.Settings.values == snapshot
+
+
+def test_a_value_under_the_new_key_is_never_overwritten():
+    bn.Settings.honor_aliases = False
+    register_old_specs(capacity=500, reportLimit=200)
+    register_specs()
+    bn.Settings.values["log_timeline.capacity"] = 2000  # the user already chose a value here
+    assert adapter.migrate_settings(SETTINGS) == ["log_timeline.reportLimit"]
+    assert bn.Settings.values["log_timeline.capacity"] == 2000
+    assert bn.Settings.values["logTimeline.capacity"] == 500  # left as it was
+
+
+def test_unusable_old_values_are_left_alone():
+    bn.Settings.honor_aliases = False
+    register_old_specs(capacity="many", minimumLevel="verbose", reportLimit=5)
+    register_specs()
+    assert adapter.migrate_settings(SETTINGS) == ["log_timeline.reportLimit"]
+    assert bn.Settings.values["log_timeline.reportLimit"] == 100  # clamped, as reading it did
+    assert "log_timeline.capacity" not in bn.Settings.values and "log_timeline.minimumLevel" not in bn.Settings.values
+
+
+def test_migrate_settings_never_raises(monkeypatch):
+    assert adapter.migrate_settings(SETTINGS) == []  # nothing registered at all
+
+    def broken(*args: object) -> None:
+        raise RuntimeError("no settings")
+
+    monkeypatch.setattr(bn, "Settings", broken)
+    assert adapter.migrate_settings(SETTINGS) == []
 
 
 def test_user_directory(monkeypatch, tmp_path):

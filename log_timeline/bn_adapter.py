@@ -9,7 +9,7 @@ Binary Ninja's Python API has no wrapper for log listeners, so :class:`LogCaptur
 fills a ``BNLogListener`` structure from ``binaryninja._binaryninjacore`` and passes
 it to ``BNRegisterLogListener``: the C API the C++ ``LogListener`` class uses.  The
 callbacks run on whichever thread logs.  They only append to the ring buffer and queue
-the entry for the optional file sink (a :class:`~.core.sink.SinkWriter` thread does
+the entry for the optional file sink (a :class:`~.files.SinkWriter` thread does
 the disk I/O), never log themselves (a thread-local guard drops anything logged while
 a message is being handled, and anything the writer thread logs) and never raise.
 """
@@ -17,7 +17,6 @@ a message is being handled, and anything the writer thread logs) and never raise
 from __future__ import annotations
 
 import contextlib
-import os
 import threading
 import time
 import traceback
@@ -29,7 +28,7 @@ from .core.config import SettingSpec
 from .core.errors import Cancelled
 from .core.models import LEVELS, MAX_THREAD_ID, LogEntry, level_from_bn, level_to_bn
 from .core.ringbuffer import RingBuffer
-from .core.sink import FileSink, SinkWriter
+from .files import FileSink, SinkWriter
 
 __all__ = [
     "CASE_FIELD",
@@ -52,6 +51,7 @@ __all__ = [
     "log_error",
     "log_info",
     "log_warn",
+    "migrate_settings",
     "progress_reporter",
     "read_settings",
     "register_view_listener",
@@ -162,12 +162,16 @@ def session_of_view(view: Any) -> str | None:
 
 
 def view_name(view: Any) -> str:
-    """The file name of a view, without its directory (``""`` when unknown)."""
+    """The file name of a view, without its directory (``""`` when unknown).
+
+    Both ``/`` and ``\\`` separate directories on every platform, so a Windows path
+    is split on Linux and macOS too.
+    """
     try:
         name = view.file.filename
     except Exception:
         return ""
-    return os.path.basename(name) if isinstance(name, str) else ""
+    return name.replace("\\", "/").rsplit("/", 1)[-1] if isinstance(name, str) else ""
 
 
 def register_view_listener(callback: Callable[[Any], None]) -> bool:
@@ -590,6 +594,63 @@ def read_settings(specs: Sequence[SettingSpec]) -> dict[str, object]:
         except Exception:
             continue
     return values
+
+
+def _get_with_scope(settings: Any, kind: str, key: str) -> tuple[object, Any]:
+    """``(value, scope it came from)`` of ``key`` read as a ``kind`` setting."""
+    if kind == "boolean":
+        return settings.get_bool_with_scope(key)
+    if kind == "number":
+        return settings.get_integer_with_scope(key)
+    return settings.get_string_with_scope(key)
+
+
+def _set_user_value(settings: Any, kind: str, key: str, value: object) -> bool:
+    user = bn.SettingsScope.SettingsUserScope
+    if kind == "boolean":
+        return bool(settings.set_bool(key, value, None, user))
+    if kind == "number":
+        return bool(settings.set_integer(key, value, None, user))
+    return bool(settings.set_string(key, value, None, user))
+
+
+def migrate_settings(specs: Sequence[SettingSpec]) -> list[str]:
+    """Carry user values stored under the old keys of ``specs`` over to the new keys.
+
+    Run right after the settings are registered.  Binary Ninja itself carries a value
+    stored under an old key over when the setting is registered, because every
+    schema lists the old key in ``"aliases"``.  This function also covers an old key
+    that is still registered (for example by an older copy of the plugin loaded in
+    the same session): when the new key has no user value yet and the old key has
+    one, the value (see :meth:`SettingSpec.storable`) is stored under the new key and
+    the old key is reset.  A new key that already has a user value is never touched,
+    so running this again changes nothing.  Returns the new keys that received a
+    value; never raises.
+    """
+    user = bn.SettingsScope.SettingsUserScope
+    try:
+        settings = bn.Settings()
+    except Exception:
+        return []
+    migrated = []
+    for spec in specs:
+        for alias in spec.aliases:
+            try:
+                if _get_with_scope(settings, spec.kind, spec.key)[1] == user:
+                    break  # the user already has a value under the new key (or it was carried over)
+                if alias == spec.key or not settings.contains(alias):
+                    continue
+                raw, scope = _get_with_scope(settings, spec.kind, alias)
+                if scope != user:
+                    continue
+                value = spec.storable(raw)
+                if value is not None and _set_user_value(settings, spec.kind, spec.key, value):
+                    settings.reset(alias, None, user)
+                    migrated.append(spec.key)
+                    break
+            except Exception:
+                continue
+    return migrated
 
 
 def user_directory() -> str | None:

@@ -10,9 +10,9 @@ import pytest
 from log_timeline.core import importers
 from log_timeline.core.errors import LimitError
 from log_timeline.core.exporters import to_csv, to_json, to_jsonl, to_text
-from log_timeline.core.importers import MAX_TEXT_CHARS, load_file, read_csv, read_json, read_jsonl, read_text
+from log_timeline.core.importers import MAX_TEXT_CHARS, read_csv, read_json, read_jsonl, read_text
 from log_timeline.core.models import LogEntry, entry_weight
-from log_timeline.core.sink import FileSink
+from log_timeline.files import FileSink, load_file
 from log_timeline.core.stream import LineSource
 
 ENTRIES = [LogEntry(float(index), "info", "a", f"m{index}", "0") for index in range(10)]  # text keeps no sequence

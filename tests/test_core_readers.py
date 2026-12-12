@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import random
+import sys
+import threading
 
 import pytest
 from timeline_helpers import random_entries
 
+from log_timeline import files as files_module
 from log_timeline.core import importers
 from log_timeline.core.errors import Cancelled, LimitError, ParseError
 from log_timeline.core.exporters import to_csv, to_json, to_jsonl, to_text
@@ -16,17 +20,18 @@ from log_timeline.core.importers import (
     MAX_ENTRIES,
     MAX_TEXT_CHARS,
     ReadResult,
-    detect_file_format,
     from_csv,
     from_json,
     from_jsonl,
-    load_file,
     read_csv,
     read_json,
     read_jsonl,
 )
 from log_timeline.core.models import LogEntry
 from log_timeline.core.stream import LineSource
+from log_timeline.files import detect_file_format, load_file, read_file
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="FIFOs, /dev and unprivileged symbolic links are POSIX")
 
 ENTRIES = [
     LogEntry(1.5, "info", "a", "one", "0", thread=7, sequence=1),
@@ -214,6 +219,62 @@ def test_load_file_validates_its_arguments(tmp_path):
         load_file(path, max_bytes=0)
     with pytest.raises(OSError):
         load_file(tmp_path / "missing.jsonl")
+
+
+def test_only_regular_files_are_read(tmp_path):
+    folder = tmp_path / "folder.jsonl"
+    folder.mkdir()
+    for reader in (load_file, detect_file_format, read_file):
+        with pytest.raises(ParseError, match="folder.jsonl is not a regular file"):
+            reader(folder)
+
+
+def test_a_name_swapped_for_something_else_after_the_check_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "t.jsonl"
+    path.write_bytes(b"")
+    answers = [True, False]  # a regular file when checked by name, something else once opened
+    real = files_module.stat.S_ISREG
+    monkeypatch.setattr(files_module.stat, "S_ISREG", lambda mode: answers.pop(0) if answers else real(mode))
+    with pytest.raises(ParseError, match="is not a regular file"):
+        load_file(path)
+    assert not answers
+
+
+@posix_only
+def test_a_fifo_is_refused_without_waiting_for_a_writer(tmp_path):
+    fifo = tmp_path / "pipe.jsonl"
+    os.mkfifo(fifo)
+    outcome: list[object] = []
+
+    def run() -> None:
+        try:
+            load_file(fifo)
+        except ParseError as exc:
+            outcome.append(exc)
+
+    reader = threading.Thread(target=run, daemon=True)
+    reader.start()
+    reader.join(10)
+    try:
+        assert not reader.is_alive(), "opening the FIFO waited for a writer"
+        assert outcome and "is not a regular file" in str(outcome[0])
+    finally:
+        if reader.is_alive():  # never leave a thread blocked in open()
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+            reader.join(10)
+
+
+@posix_only
+def test_devices_and_links_to_devices_are_refused(tmp_path):
+    with pytest.raises(ParseError, match="is not a regular file"):
+        load_file("/dev/null")
+    link = tmp_path / "x.jsonl"
+    os.symlink("/dev/zero", link)
+    with pytest.raises(ParseError, match="is not a regular file"):
+        load_file(link)  # a device has size 0 and would be read up to the limit
 
 
 def test_load_file_reads_large_files_as_a_stream(tmp_path):

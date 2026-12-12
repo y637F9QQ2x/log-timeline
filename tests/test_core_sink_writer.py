@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Iterable
 
 import pytest
 
 from log_timeline.core.errors import SinkError
-from log_timeline.core.importers import load_file
 from log_timeline.core.models import LogEntry
-from log_timeline.core.sink import MAX_BATCH, FileSink, SinkWriter
+from log_timeline.files import MAX_BATCH, FileSink, SinkWriter, load_file
 
 TIMEOUT = 10.0
 
@@ -158,6 +158,28 @@ def test_a_full_queue_makes_the_logging_thread_wait_and_then_leaves_entries_out(
     assert writer.submit(entry(4))  # room again
     assert writer.wait(writer.set_sink(None), TIMEOUT)
     assert messages(sink.path) == ["m0", "m1", "m2", "m4"] and writer.dropped == 1
+
+
+def test_a_stalled_disk_makes_only_the_first_logging_call_wait(tmp_path):
+    gate = threading.Event()
+    sink = Recording(tmp_path / "w.log", 1 << 20, 1, gate=gate)
+    writer = SinkWriter(max_pending=1, wait=2.0)
+    writer.set_sink(sink)
+    writer.submit(entry(0))  # taken by the writer thread, which waits at the gate (the stalled disk)
+    until(lambda: writer.pending == 0)
+    assert writer.submit(entry(1))  # fills the queue
+    started = time.monotonic()
+    assert writer.submit(entry(2)) is False
+    assert time.monotonic() - started >= 1.5  # the first call met a full queue: it waited
+    started = time.monotonic()
+    assert writer.submit(entry(3)) is False
+    assert time.monotonic() - started < 1.0  # still stalled: left out at once, no second wait
+    assert writer.dropped == 2
+    gate.set()
+    assert writer.wait(writer.barrier(), TIMEOUT)  # the queue drains
+    assert writer.submit(entry(4))  # and entries are queued again
+    assert writer.wait(writer.set_sink(None), TIMEOUT)
+    assert messages(sink.path) == ["m0", "m1", "m4"] and writer.dropped == 2
 
 
 def test_a_waiting_logging_thread_continues_as_soon_as_there_is_room(tmp_path):

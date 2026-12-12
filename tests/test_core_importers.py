@@ -17,9 +17,9 @@ from log_timeline.core.importers import (
     from_jsonl,
     load_entries,
     parse_csv_records,
-    read_file,
 )
 from log_timeline.core.models import LogEntry
+from log_timeline.files import read_file
 
 ENTRY = {"timestamp": 1.5, "level": "info", "logger": "L", "message": "M", "session": "0"}
 
@@ -265,19 +265,19 @@ def records(data: object, **limits: int) -> list[list[str]]:
     return [fields for _, fields in parse_csv_records(data, **limits)]  # type: ignore[arg-type]
 
 
-# The examples of RFC 4180, section 2.
+# One case of our own for each rule of RFC 4180, section 2.
 @pytest.mark.parametrize(
     "data, expected",
     [
-        ("aaa,bbb,ccc\r\nzzz,yyy,xxx\r\n", [["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]),  # rule 1
-        ("aaa,bbb,ccc\r\nzzz,yyy,xxx", [["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]),  # rule 2
-        ("field_name,field_name,field_name\r\naaa,bbb,ccc\r\n", [["field_name"] * 3, ["aaa", "bbb", "ccc"]]),  # rule 3
-        ('"aaa","bbb","ccc"\r\nzzz,yyy,xxx', [["aaa", "bbb", "ccc"], ["zzz", "yyy", "xxx"]]),  # rule 5
-        ('"aaa","b\r\nbb","ccc"\r\nzzz,yyy,xxx', [["aaa", "b\r\nbb", "ccc"], ["zzz", "yyy", "xxx"]]),  # rule 6
-        ('"aaa","b""bb","ccc"', [["aaa", 'b"bb', "ccc"]]),  # rule 7
+        ("1,info,start\r\n2,error,stop\r\n", [["1", "info", "start"], ["2", "error", "stop"]]),  # rule 1: CRLF records
+        ("1,info,start\r\n2,error,stop", [["1", "info", "start"], ["2", "error", "stop"]]),  # rule 2: last CRLF optional
+        ("timestamp,level,message\r\n1,info,start\r\n", [["timestamp", "level", "message"], ["1", "info", "start"]]),  # rule 3
+        ('"1","info","start"\r\n2,error,stop', [["1", "info", "start"], ["2", "error", "stop"]]),  # rule 5: quoted
+        ('"1","info","two\r\nlines"\r\n2,error,stop', [["1", "info", "two\r\nlines"], ["2", "error", "stop"]]),  # rule 6
+        ('"1","info","say ""hi"""', [["1", "info", 'say "hi"']]),  # rule 7: doubled quotes
     ],
 )
-def test_rfc_4180_examples(data, expected):
+def test_rfc_4180_rules(data, expected):
     assert records(data) == expected
 
 

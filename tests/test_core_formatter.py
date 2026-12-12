@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from log_timeline.core import formatter
 from log_timeline.core.formatter import (
     CONTINUATION_INDENT,
     MAX_RELATIVE_SECONDS,
@@ -19,6 +20,7 @@ from log_timeline.core.formatter import (
     format_relative,
     format_timestamp,
     split_lines,
+    unescape_text,
 )
 from log_timeline.core.models import MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry
 
@@ -237,3 +239,20 @@ def test_relative_entries_are_right_aligned():
 def test_format_entry_requires_an_entry():
     with pytest.raises(TypeError):
         format_entry("entry")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "text, extra, escaped",
+    [
+        ("a b]c\x1b" + "\\x41", "", "a b]c" + r"\x1b" + r"\\x41"),
+        ("a b]c", " ", "a" + r"\x20" + "b]c"),
+        ("a b]c", "]", "a b" + r"\x5d" + "c"),
+        ("a|b c", "|", "a" + r"\x7c" + "b c"),  # an extra the formatter never uses itself
+        ("x" + "\\" + "|", "|", "x" + r"\\" + r"\x7c"),
+    ],
+)
+def test_escape_text_for_every_extra_without_a_growing_cache(text, extra, escaped):
+    for _ in range(2):
+        assert escape_text(text, extra) == escaped
+        assert unescape_text(escaped) == text
+    assert sorted(formatter._ESCAPERS) == ["", " ", "]"]  # unusual extras are compiled, never stored

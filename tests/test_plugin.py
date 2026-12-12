@@ -147,8 +147,8 @@ def test_invalid_settings_are_reported_once(controller):
     controller.refresh_settings()
     warnings = bn.log.find("warn", "Invalid setting")
     assert warnings == [
-        "Invalid setting: logTimeline.capacity: 5 is out of range, using 100",
-        "Invalid setting: logTimeline.minimumLevel: unknown value 'verbose', using 'info'",
+        "Invalid setting: log_timeline.capacity: 5 is out of range, using 100",
+        "Invalid setting: log_timeline.minimumLevel: unknown value 'verbose', using 'info'",
     ]
     assert controller.buffer.max_size == 100
 

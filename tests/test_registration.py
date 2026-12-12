@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import importlib.util
+import json
 import os
 import sys
 import uuid
@@ -11,7 +12,7 @@ import uuid
 import binaryninja as bn
 import pytest
 
-from log_timeline.core.config import GROUP, SETTINGS
+from log_timeline.core.config import GROUP, LEGACY_GROUP, SETTINGS
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXPECTED_COMMANDS = {
@@ -84,6 +85,42 @@ def test_registers_under_a_random_package_name(package_name):
     assert not bn.log.find("warn") and not bn.log.find("error")
 
 
+def test_settings_saved_by_version_1_0_0_are_carried_over_on_load(package_name):
+    # The user settings of 1.0.0: values under the old group, which nothing registers any more.
+    bn.Settings.values.update({"logTimeline.capacity": 500, "logTimeline.minimumLevel": "warning"})
+    _load_root(package_name)
+    config = _plugin(package_name).controller().config
+    assert (config.capacity, config.minimum_level) == (500, "WARNING")
+    assert bn.Settings.groups == {GROUP: "Log Timeline"}  # the old group is not shown in the Settings view
+    assert not bn.log.find("warn") and not bn.log.find("error")
+    assert not bn.log.find("info", "carried over")  # Binary Ninja did it through the aliases
+
+
+def test_old_keys_still_registered_are_carried_over_and_reported_once(package_name):
+    bn.Settings.honor_aliases = False  # a build that ignores the aliases
+    settings = bn.Settings()
+    settings.register_group(LEGACY_GROUP, "Log Timeline")  # an older copy of the plugin loaded first
+    capacity = next(spec for spec in SETTINGS if spec.attribute == "capacity")
+    schema = capacity.schema()
+    del schema["aliases"]
+    settings.register_setting(capacity.aliases[0], json.dumps(schema))
+    bn.Settings.values[capacity.aliases[0]] = 750
+    _load_root(package_name)
+    assert _plugin(package_name).controller().config.capacity == 750
+    assert bn.log.find("info", f"Settings carried over from {LEGACY_GROUP}.*: {GROUP}.capacity")
+    other = package_name + "_again"
+    try:
+        _load_root(other)  # a second load finds nothing left to carry over
+        assert _plugin(other).controller().config.capacity == 750
+        assert len(bn.log.find("info", "carried over")) == 1
+    finally:
+        module = sys.modules.get(f"{other}.log_timeline.plugin")
+        if module is not None and module.controller() is not None:
+            module.controller().shutdown()
+        for key in [key for key in sys.modules if key == other or key.startswith(other + ".")]:
+            del sys.modules[key]
+
+
 def test_second_register_call_is_a_no_op(package_name):
     _load_root(package_name)
     plugin = _plugin(package_name)
@@ -102,6 +139,15 @@ def test_second_register_call_is_a_no_op(package_name):
 def test_missing_binaryninja_is_tolerated(package_name, monkeypatch):
     monkeypatch.setitem(sys.modules, "binaryninja", None)
     _load_root(package_name)  # the ImportError is swallowed by the entry point
+    assert bn.PluginCommand.registered == []
+    assert bn._binaryninjacore.listeners == []
+
+
+def test_import_errors_inside_the_plugin_are_not_hidden(package_name, monkeypatch):
+    # Inside Binary Ninja a broken plugin module must show up in the log, not silently drop the commands.
+    monkeypatch.setitem(sys.modules, f"{package_name}.log_timeline.core.logrecords", None)
+    with pytest.raises(ImportError, match="core.logrecords"):
+        _load_root(package_name)
     assert bn.PluginCommand.registered == []
     assert bn._binaryninjacore.listeners == []
 

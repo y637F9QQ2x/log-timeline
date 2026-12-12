@@ -22,11 +22,11 @@ unambiguous, so :mod:`.textformat` can read text exports and log files back.
 
 from __future__ import annotations
 
-import functools
 import math
 import re
 from datetime import datetime, timedelta
-from typing import Callable, Union
+from types import MappingProxyType
+from typing import Callable, Mapping, Union
 
 from .models import MAX_TIMESTAMP, MIN_TIMESTAMP, LogEntry
 
@@ -80,13 +80,21 @@ RECORD_START = re.compile(r" *" + _STAMP + r" (?:DEBUG|INFO|WARNING|ERROR|ALERT)
 """What every record's first line starts with.  Continuation lines never match it."""
 
 
-@functools.lru_cache(maxsize=None)
-def _escaper(extra: str) -> re.Pattern[str]:
+def _compile_escaper(extra: str) -> re.Pattern[str]:
     chars = _INVISIBLE + re.escape(extra)
     # A backslash is doubled only where it would otherwise start an escape sequence:
     # before another backslash, before a character that is escaped, or before text
     # that looks like an escape.  Every other backslash (Windows paths!) stays as is.
     return re.compile(f"(?P<char>[{chars}])|\\\\(?=\\\\|[{chars}]|{_HEX_ESCAPE})")
+
+
+_ESCAPERS: Mapping[str, re.Pattern[str]] = MappingProxyType({extra: _compile_escaper(extra) for extra in ("", " ", "]")})
+"""The patterns for the ``extra`` characters the formatter itself uses, compiled once."""
+
+
+def _escaper(extra: str) -> re.Pattern[str]:
+    found = _ESCAPERS.get(extra)
+    return found if found is not None else _compile_escaper(extra)
 
 
 def _escape_char(char: str) -> str:

@@ -202,14 +202,14 @@ def test_open_reader_text_input():
         open_reader("ééé", max_bytes=4)  # 3 characters, but 6 bytes
 
 
-# Well-formed and ill-formed UTF-8 per RFC 3629 / Unicode Table 3-7.
+# Well-formed and ill-formed UTF-8 per RFC 3629 / Unicode Table 3-7 (one sequence of each length).
 @pytest.mark.parametrize(
     "data, text",
     [
-        (b"\x24", "$"),
-        (b"\xc2\xa3", "£"),
-        (b"\xe2\x82\xac", "€"),
-        (b"\xf0\x90\x8d\x88", "\U00010348"),
+        (b"\x41", "A"),
+        (b"\xc3\xa9", "é"),
+        (b"\xe4\xb8\xad", "中"),
+        (b"\xf0\x9f\x98\x80", "\U0001f600"),
         (b"\xef\xbf\xbd", "�"),
         (b"\xf4\x8f\xbf\xbf", "\U0010ffff"),
     ],

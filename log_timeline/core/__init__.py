@@ -1,7 +1,8 @@
 """Pure-Python core of Log Timeline.
 
 Standard library only: nothing in this package imports ``binaryninja``, keeps
-module-level mutable state, or reads the clock or the time zone on its own.
+module-level mutable state, does file I/O (the plugin's ``files`` module does), or
+reads the clock or the time zone on its own.
 """
 
 from __future__ import annotations
@@ -13,11 +14,9 @@ from .formatter import format_entry, format_timestamp
 from .importers import from_csv, from_json, from_jsonl, load_entries
 from .models import LEVELS, LogEntry
 from .ringbuffer import RingBuffer
-from .sink import FileSink
 
 __all__ = [
     "AllOf",
-    "FileSink",
     "FilterError",
     "LEVELS",
     "LogEntry",

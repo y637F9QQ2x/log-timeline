@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 
 import pytest
 from timeline_helpers import make_entry
 
+from log_timeline import files as files_module
 from log_timeline.core.errors import SinkError
 from log_timeline.core.formatter import format_entry
 from log_timeline.core.importers import from_jsonl
 from log_timeline.core.models import LogEntry
-from log_timeline.core.sink import (
+from log_timeline.files import (
     MAX_MAX_SIZE,
     MAX_ROTATION_COUNT,
     MIN_MAX_SIZE,
@@ -255,8 +257,6 @@ def test_write_failures_close_the_file_quietly(tmp_path):
 
 
 def test_a_file_that_cannot_be_positioned_is_closed_again(tmp_path, monkeypatch):
-    import log_timeline.core.sink as sink_module
-
     closed = []
 
     class Unseekable:
@@ -266,7 +266,7 @@ def test_a_file_that_cannot_be_positioned_is_closed_again(tmp_path, monkeypatch)
         def close(self) -> None:
             closed.append(True)
 
-    monkeypatch.setattr(sink_module, "open", lambda path, mode: Unseekable(), raising=False)
+    monkeypatch.setattr(files_module, "open", lambda path, mode: Unseekable(), raising=False)
     sink = FileSink(tmp_path / "x.log", 4096, 1)
     with pytest.raises(SinkError, match="cannot seek"):
         sink.write(make_entry(0))
@@ -313,6 +313,70 @@ def test_write_text_atomic_failures(tmp_path):
         write_text_atomic(tmp_path / "x.txt", b"bytes")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         write_text_atomic("", "x")
+
+
+REAL_URANDOM = os.urandom
+
+
+class Names:
+    """Replaces ``os.urandom`` so the temporary file names are known in advance."""
+
+    def __init__(self, *values: bytes) -> None:
+        self.values = list(values)
+
+    def __call__(self, count: int) -> bytes:
+        if count != 8:
+            return REAL_URANDOM(count)  # not a name: something else asked for random bytes
+        return self.values.pop(0) if len(self.values) > 1 else self.values[0]
+
+    @staticmethod
+    def temporary(target: object, value: bytes) -> str:
+        return f"{os.path.abspath(os.fspath(target))}.{value.hex()}.tmp"  # type: ignore[call-overload]
+
+
+TAKEN = b"\x00" * 8
+FREE = b"\x01" * 8
+
+
+def test_an_export_never_writes_through_a_name_that_is_taken(tmp_path, monkeypatch):
+    target = tmp_path / "export.txt"
+    target.write_bytes(b"old")
+    planted = Names.temporary(target, TAKEN)
+    with open(planted, "wb") as handle:
+        handle.write(b"someone else's file")
+    monkeypatch.setattr(files_module.os, "urandom", Names(TAKEN, FREE))
+    assert write_text_atomic(target, "new") == 3  # after a retry under another name
+    assert read(str(target)) == b"new" and read(planted) == b"someone else's file"  # left alone, not removed
+    assert sorted(os.listdir(tmp_path)) == sorted(["export.txt", os.path.basename(planted)])  # nothing else left
+
+
+def test_an_export_fails_when_every_name_is_taken(tmp_path, monkeypatch):
+    target = tmp_path / "export.txt"
+    target.write_bytes(b"old")
+    planted = Names.temporary(target, TAKEN)
+    with open(planted, "wb") as handle:
+        handle.write(b"someone else's file")
+    monkeypatch.setattr(files_module.os, "urandom", Names(TAKEN))
+    with pytest.raises(SinkError, match="cannot write"):
+        write_text_atomic(target, "new")
+    assert read(str(target)) == b"old" and read(planted) == b"someone else's file"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="creating symbolic links needs a privilege on Windows")
+def test_an_export_never_follows_a_planted_symbolic_link(tmp_path, monkeypatch):
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"precious")
+    target = tmp_path / "export.txt"
+    planted = Names.temporary(target, TAKEN)
+    os.symlink(str(victim), planted)
+    monkeypatch.setattr(files_module.os, "urandom", Names(TAKEN, FREE))
+    write_text_atomic(target, "new")
+    assert read(str(victim)) == b"precious" and read(str(target)) == b"new"
+    assert os.path.islink(planted) and not os.path.islink(target)  # the link is neither used nor removed
+    monkeypatch.setattr(files_module.os, "urandom", Names(TAKEN))
+    with pytest.raises(SinkError):
+        write_text_atomic(target, "newer")
+    assert read(str(victim)) == b"precious" and read(str(target)) == b"new"
 
 
 def test_write_text_atomic_tolerates_file_systems_without_fsync(tmp_path, monkeypatch):

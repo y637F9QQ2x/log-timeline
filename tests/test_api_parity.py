@@ -103,6 +103,11 @@ FUNCTIONS: list[tuple[str, str, Any]] = [
     ("settings", "Settings.set_bool", fake.Settings.set_bool),
     ("settings", "Settings.set_integer", fake.Settings.set_integer),
     ("settings", "Settings.set_string", fake.Settings.set_string),
+    ("settings", "Settings.contains", fake.Settings.contains),
+    ("settings", "Settings.get_bool_with_scope", fake.Settings.get_bool_with_scope),
+    ("settings", "Settings.get_integer_with_scope", fake.Settings.get_integer_with_scope),
+    ("settings", "Settings.get_string_with_scope", fake.Settings.get_string_with_scope),
+    ("settings", "Settings.reset", fake.Settings.reset),
     ("interaction", "show_plain_text_report", fake.show_plain_text_report),
     ("interaction", "show_message_box", fake.show_message_box),
     ("interaction", "get_save_filename_input", fake.get_save_filename_input),
@@ -318,9 +323,25 @@ def test_settings_and_command_methods_used_by_the_plugin_exist():
             ):
                 called.add((node.func.value.id, node.func.attr, len(node.args)))
     assert called
+    assert {("settings", "contains", 1), ("settings", "reset", 3)} <= called  # the migration of the old keys
     for owner, method, count in called:
         module, cls = ("settings", "Settings") if owner == "settings" else ("plugin", "PluginCommand")
         assert count <= len(_real_parameters(module, f"{cls}.{method}")), (owner, method)
+
+
+def test_the_schema_properties_the_plugin_uses_are_documented_by_the_real_api():
+    """Every schema property of the settings is one the real ``Settings`` class documents.
+
+    ``"aliases"`` ("Array of deprecated setting key(s)") is what carries values stored
+    under the keys of version 1.0.0 over to the current ones.
+    """
+    from log_timeline.core.config import SETTINGS
+
+    documented = ast.get_docstring(_definition("settings", "Settings")) or ""
+    used = {name for spec in SETTINGS for name in spec.schema()}
+    assert "aliases" in used
+    for name in sorted(used):
+        assert f'"{name}"' in documented, name
 
 
 def test_core_functions_used_by_the_adapter_exist():

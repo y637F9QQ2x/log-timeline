@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import io
+import json
+import time
+import tracemalloc
+
+import pytest
+
 from log_timeline.core import importers
 from log_timeline.core.config import MEMORY_BUDGET_CHARS
+from log_timeline.core.errors import Cancelled, LimitError, ParseError
 from log_timeline.core.exporters import json_line, to_csv, to_json
 from log_timeline.core.formatter import format_entry
 from log_timeline.core.importers import from_csv, from_json, from_jsonl, from_text
+from log_timeline.core.logrecords import MAX_MAX_SIZE
 from log_timeline.core.models import MAX_LOGGER_CHARS, MAX_MESSAGE_CHARS, MAX_SESSION_CHARS, MAX_THREAD_ID, LogEntry
 from log_timeline.core.ringbuffer import MAX_CAPACITY
-from log_timeline.core.sink import MAX_MAX_SIZE
+from log_timeline.core.stream import LineSource
+from log_timeline.files import load_file
+
+ALGORITHMIC_BOUND = 30.0
+"""Seconds: generous enough for any machine, far below the minutes a quadratic regression takes."""
+ENTRY = json.dumps({"timestamp": 1, "level": "info", "message": "m"})
 
 # The characters that cost the most bytes in each format.
 CONTROL = "\x01"  # JSON: \u0001 (6 bytes); text: \x01 (4 bytes)
@@ -57,3 +71,146 @@ def test_a_full_timeline_and_any_log_file_can_be_opened_again():
     # a log file grows to maxBytes, or to one record when that record alone is larger
     assert importers.MAX_FILE_BYTES >= MAX_MAX_SIZE + importers.MAX_LINE_BYTES * 3
     assert importers.MAX_INPUT_BYTES <= importers.MAX_FILE_BYTES
+
+
+# ------------------------------------------------------- lenient CSV resync
+
+
+def test_a_lenient_csv_resync_over_a_million_lines_is_linear_and_can_be_cancelled():
+    # A stray quote swallows a million empty lines; the resync reads them all again.
+    data = b'timestamp,level,message\n1,info,"\n' + b"\n" * 1_000_000 + b'"x\n2,info,ok\n'
+    started = time.monotonic()
+    result = importers.read_csv(data, lenient=True)
+    assert time.monotonic() - started < ALGORITHMIC_BOUND  # list.pop(0) took minutes here
+    assert [entry.message for entry in result.entries] == ["ok"] and result.skipped >= 1
+
+    def stop(done: int, total: int) -> None:
+        raise Cancelled("reading")
+
+    with pytest.raises(Cancelled):
+        importers.read_csv(data, lenient=True, progress=stop)  # empty lines report progress too
+
+
+# ------------------------------------------------------- line breaks in CSV
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r"], ids=["LF", "CR"])
+def test_csv_with_lf_or_cr_line_breaks_is_read_in_linear_time(newline):
+    rows = 200_000
+    data = newline.join([b"timestamp,level,message"] + [b"%d,info,m%d" % (index, index) for index in range(rows)]) + newline
+    started = time.monotonic()
+    entries = importers.read_csv(data).entries
+    assert time.monotonic() - started < ALGORITHMIC_BOUND  # each line used to scan 8 MiB for the other break
+    assert len(entries) == rows and entries[-1].message == f"m{rows - 1}"
+
+
+# ------------------------------------------------------- streamed JSON documents
+
+
+def write_streamed(tmp_path, monkeypatch, text: str, name: str = "big.json"):
+    """A JSON file that load_file reads entry by entry (the whole-document limit is lowered)."""
+    monkeypatch.setattr(importers, "MAX_INPUT_BYTES", 16)
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_streamed_document_may_have_at_most_1024_top_level_members(tmp_path, monkeypatch):
+    members = ", ".join(f'"m{index}": {index}' for index in range(importers.MAX_JSON_MEMBERS - 1))
+    fits = write_streamed(tmp_path, monkeypatch, "{" + members + f', "entries": [{ENTRY}]' + "}", "fits.json")
+    assert [entry.message for entry in load_file(fits).entries] == ["m"]  # 1,023 others and "entries"
+    members = ", ".join(f'"m{index}": {index}' for index in range(1025))
+    path = write_streamed(tmp_path, monkeypatch, "{" + members + f', "entries": [{ENTRY}]' + "}")
+    with pytest.raises(LimitError, match="more than 1,024 top-level members"):
+        load_file(path)
+
+
+def test_the_member_names_of_a_streamed_document_are_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(importers, "MAX_VALUE_CHARS", 100)
+    text = "{" + ", ".join(f'"{name * 60}": 1' for name in "ab") + f', "entries": [{ENTRY}]' + "}"
+    with pytest.raises(LimitError, match="names of the JSON document's members are longer than 100 characters"):
+        load_file(write_streamed(tmp_path, monkeypatch, text))
+
+
+def test_a_streamed_document_does_not_keep_its_unknown_members(tmp_path, monkeypatch):
+    member = "[" + ",".join(["0"] * 200_000) + "]"
+
+    def peak(count: int) -> int:
+        text = "{" + ",".join(f'"a{index}": {member}' for index in range(count)) + f', "entries": [{ENTRY}]' + "}"
+        path = write_streamed(tmp_path, monkeypatch, text, f"members{count}.json")
+        del text
+        tracemalloc.start()
+        try:
+            result = load_file(path)
+            highest = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert [entry.message for entry in result.entries] == ["m"]
+        return highest
+
+    one = peak(1)
+    assert peak(50) < 2.5 * one  # every member used to be kept: about 50 times as much
+
+
+def test_unknown_members_still_pass_and_duplicate_keys_still_fail(tmp_path, monkeypatch):
+    text = '{"note": {"a": [1, 2]}, "format": "log-timeline", "version": 1, "entries": [' + ENTRY + '], "x": "y"}'
+    assert [entry.message for entry in load_file(write_streamed(tmp_path, monkeypatch, text)).entries] == ["m"]
+    duplicate = '{"note": 1, "entries": [], "note": 2}'
+    with pytest.raises(ParseError, match="duplicate key 'note'"):
+        load_file(write_streamed(tmp_path, monkeypatch, duplicate, "duplicate.json"))
+    with pytest.raises(ParseError, match="'entries' must be an array, found an object"):
+        load_file(write_streamed(tmp_path, monkeypatch, '{"entries": {"a": 1}}', "object.json"))
+
+
+def test_a_streamed_value_is_at_most_max_value_chars_long(tmp_path, monkeypatch):
+    monkeypatch.setattr(importers, "MAX_VALUE_CHARS", 1 << 20)
+    short = json.dumps([{"timestamp": 1, "level": "info", "message": "x" * (9 * (1 << 20) // 10)}])
+    assert len(load_file(write_streamed(tmp_path, monkeypatch, short, "short.json")).entries) == 1
+    long = json.dumps([{"timestamp": 1, "level": "info", "message": "x" * (3 * (1 << 20) // 2)}])
+    with pytest.raises(LimitError, match="a JSON value is longer than 1048576 characters"):
+        load_file(write_streamed(tmp_path, monkeypatch, long, "long.json"))
+
+
+def test_running_out_of_memory_is_a_limit_error(monkeypatch):
+    def exhausted(text: str) -> int:
+        raise MemoryError
+
+    monkeypatch.setattr(importers, "_parse_int", exhausted)
+    with pytest.raises(LimitError, match="too large to read"):
+        importers.read_json(b"[1]")
+    collector = importers._Collector(max_entries=10, max_chars=100, lenient=False, progress=None)
+    with pytest.raises(LimitError, match="a JSON value is too large to read"):
+        importers._stream_json(LineSource(io.BytesIO(b'[{"timestamp": 1}]'), max_bytes=100), collector)
+    monkeypatch.setattr(importers, "_read_stream", lambda *args, **kwargs: (_ for _ in ()).throw(MemoryError()))
+    with pytest.raises(LimitError, match="needs more memory than is available"):
+        importers.read_stream("jsonl", io.BytesIO(b""), 0)
+    with pytest.raises(ValueError, match="unknown format"):
+        importers.read_stream("xml", io.BytesIO(b""), 0)
+
+
+# ------------------------------------------------------- progress and Cancel
+
+
+def stop(done: int, total: int) -> None:
+    raise Cancelled("reading")
+
+
+@pytest.mark.parametrize(
+    "reader, data",
+    [
+        (importers.read_jsonl, b"\n" * 5000),
+        (importers.read_text, b"\n" * 5000),
+        (importers.read_csv, b"timestamp,level,message\n" + b"\n" * 5000),
+    ],
+    ids=["jsonl", "text", "csv"],
+)
+def test_lines_without_records_still_report_progress(reader, data):
+    with pytest.raises(Cancelled):
+        reader(data, progress=stop)  # blank lines used to never poll the progress callback
+
+
+def test_whitespace_in_a_streamed_document_reports_progress(tmp_path, monkeypatch):
+    path = write_streamed(tmp_path, monkeypatch, "[" + " " * (20 << 20) + "]", "spaces.json")
+    assert load_file(path).entries == []
+    with pytest.raises(Cancelled):
+        load_file(path, progress=stop)  # reported at least every 8 MiB read

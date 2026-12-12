@@ -14,7 +14,7 @@
 
 The optional entry fields ``thread``, ``sequence`` and ``stack_trace`` are written
 only when an entry has them (CSV: as columns when any entry has them, or always with
-``all_columns``), so files without them are byte-for-byte what version 1.0 wrote.
+``all_columns``), so files without them keep the basic column layout.
 
 Timestamps are written with ``repr(float)``, the shortest text that converts back to
 the identical float, so CSV, JSON and JSON Lines exports round-trip exactly.
@@ -48,6 +48,7 @@ __all__ = [
     "iter_jsonl",
     "iter_text",
     "json_line",
+    "render_newest",
     "text_header",
     "to_csv",
     "to_json",
@@ -171,6 +172,34 @@ def iter_text(
         yield head
     for entry in _with_progress(checked, progress):
         yield chosen.render(entry) + "\n"
+
+
+def render_newest(
+    entries: Sequence[LogEntry], style: TextStyle, *, max_chars: int, progress: Progress | None = None
+) -> tuple[list[str], int]:
+    """The text records of the newest ``entries`` that fit in ``max_chars`` characters.
+
+    Entries are rendered newest first until the next record would push the total
+    over ``max_chars``; the newest entry is always kept, however long it is.  Returns
+    the records in their original order (each ending with LF) and the number of older
+    entries left out.  ``progress(done, total)`` is called every
+    :data:`PROGRESS_EVERY` entries and may raise :class:`~.errors.Cancelled`.
+    """
+    total = len(entries)
+    pieces: list[str] = []
+    used = 0
+    for index, entry in enumerate(reversed(entries)):
+        if progress is not None and index % PROGRESS_EVERY == 0:
+            progress(index, total)
+        piece = style.render(entry) + "\n"
+        if pieces and used + len(piece) > max_chars:
+            break
+        pieces.append(piece)
+        used += len(piece)
+    if progress is not None:
+        progress(total, total)
+    pieces.reverse()
+    return pieces, total - len(pieces)
 
 
 def to_text(

@@ -9,6 +9,7 @@ in chunks, so a large file never has to be held in memory as a whole.  Like
 
 from __future__ import annotations
 
+import re
 from typing import BinaryIO, Union
 
 from .bytereader import UTF8_BOM, BytesLike, check_limit, open_reader
@@ -19,6 +20,7 @@ __all__ = ["CHUNK_BYTES", "LineSource", "Source"]
 CHUNK_BYTES = 1 << 20
 _UTF32_BOMS = (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")
 _UTF16_BOMS = (b"\xff\xfe", b"\xfe\xff")
+_BREAK = re.compile(rb"[\r\n]")
 
 Source = Union[BytesLike, str, BinaryIO]
 """Input of a streaming reader: bytes, text, or a file opened in binary mode."""
@@ -99,20 +101,26 @@ class LineSource:
         return len(self._buffer) - self._pos >= wanted
 
     def _find(self, max_length: int, *, cr: bool) -> tuple[int, int]:
-        """``(end, terminator length)`` of the next line, searching ``max_length + 2`` bytes."""
+        """``(end, terminator length)`` of the next line, searching ``max_length + 2`` bytes.
+
+        The search stops at the first line break, so a short line costs a short scan
+        whatever the window is.
+        """
         window = max_length + 2
         self._fill(window + 1)
         buffer, start = self._buffer, self._pos
         stop = min(len(buffer), start + window)
-        lf = buffer.find(b"\n", start, stop)
         if cr:
-            carriage = buffer.find(b"\r", start, stop)
-            if carriage >= 0 and (lf < 0 or carriage < lf):
-                if carriage + 1 < len(buffer) and buffer[carriage + 1] == 0x0A:
-                    return carriage, 2
-                return carriage, 1
-        if lf >= 0:
-            return lf, 1
+            found = _BREAK.search(buffer, start, stop)
+            if found is not None:
+                end = found.start()
+                if buffer[end] == 0x0D:
+                    return end, 2 if end + 1 < len(buffer) and buffer[end + 1] == 0x0A else 1
+                return end, 1
+        else:
+            lf = buffer.find(b"\n", start, stop)
+            if lf >= 0:
+                return lf, 1
         if start + window <= len(buffer):
             raise ParseError(f"a line is longer than {max_length} bytes", offset=self.offset)
         return len(buffer), 0

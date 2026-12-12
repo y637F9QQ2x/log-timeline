@@ -7,10 +7,12 @@ limits bound the work: the input size (:data:`MAX_INPUT_BYTES` for in-memory inp
 :data:`MAX_FILE_BYTES` for files, which are read as a stream), the number of entries
 (:data:`MAX_ENTRIES`), the characters of text kept (:data:`MAX_TEXT_CHARS`), the
 length of a line (:data:`MAX_LINE_BYTES`), CSV fields and records
-(:data:`MAX_FIELD_BYTES`, :data:`MAX_RECORD_BYTES`, :data:`MAX_COLUMNS`) and number
-literals (:data:`MAX_NUMBER_CHARS`).  JSON may nest at most :data:`MAX_JSON_DEPTH`
-levels deep on every Python version; the interpreter's own recursion limit, which
-differs between versions, never decides the outcome.
+(:data:`MAX_FIELD_BYTES`, :data:`MAX_RECORD_BYTES`, :data:`MAX_COLUMNS`), number
+literals (:data:`MAX_NUMBER_CHARS`), single values and top-level members of a
+streamed JSON document (:data:`MAX_VALUE_CHARS`, :data:`MAX_JSON_MEMBERS`).  JSON may
+nest at most :data:`MAX_JSON_DEPTH` levels deep on every Python version; the
+interpreter's own recursion limit, which differs between versions, never decides the
+outcome.
 
 The readers follow RFC 8259 strictly where it leaves room: ``NaN`` and ``Infinity``
 are rejected, numbers that overflow a float are rejected, and duplicate object keys
@@ -25,14 +27,18 @@ row naming at least ``timestamp``, ``level`` and ``message`` (in any order,
 case-insensitive); the other known columns are optional (``time`` is informational
 and ignored) and unknown ones are ignored.
 
-:func:`load_file` reads a file as a stream and returns a :class:`ReadResult`.  With
-``allow_incomplete_tail`` an unterminated last line or record that cannot be read
-(what a crash in the middle of a write leaves behind) is skipped and reported
-instead of failing the whole file; with ``lenient`` every record that cannot be read
-is skipped and counted, and the first problem is kept for the report.  With
-``keep_newest`` the entry and text limits do not fail the read: the oldest entries
-are let go so that the newest ones that fit are kept, and the result says how many
-were left out (:attr:`ReadResult.dropped`).
+:func:`read_stream` reads a file that is already open in binary mode as a stream and
+returns a :class:`ReadResult` (the core does no file I/O itself: the plugin's
+``files`` module opens the file).  With ``allow_incomplete_tail`` an unterminated
+last line or record that cannot be read (what a crash in the middle of a write
+leaves behind) is skipped and reported instead of failing the whole file; with
+``lenient`` every record that cannot be read is skipped and counted, and the first
+problem is kept for the report.  With ``keep_newest`` the entry and text limits do
+not fail the read: the oldest entries are let go so that the newest ones that fit
+are kept, and the result says how many were left out (:attr:`ReadResult.dropped`).
+Progress is reported every thousand lines or records and at least every 8 MiB of
+input, so blank lines, skipped lines and whitespace cannot keep a read from noticing
+that it was cancelled.
 """
 
 from __future__ import annotations
@@ -66,25 +72,25 @@ __all__ = [
     "MAX_FILE_BYTES",
     "MAX_INPUT_BYTES",
     "MAX_JSON_DEPTH",
+    "MAX_JSON_MEMBERS",
     "MAX_LINE_BYTES",
     "MAX_NUMBER_CHARS",
     "MAX_RECORD_BYTES",
     "MAX_TEXT_CHARS",
     "MAX_VALUE_CHARS",
     "ReadResult",
-    "detect_file_format",
+    "SNIFF_BYTES",
     "detect_format",
     "from_csv",
     "from_json",
     "from_jsonl",
     "from_text",
     "load_entries",
-    "load_file",
     "parse_csv_records",
     "read_csv",
-    "read_file",
     "read_json",
     "read_jsonl",
+    "read_stream",
     "read_text",
 ]
 
@@ -102,8 +108,15 @@ MAX_COLUMNS = 64
 MAX_NUMBER_CHARS = 64
 MAX_JSON_DEPTH = 64
 MAX_VALUE_CHARS = 16 * 1024 * 1024
-"""Largest single JSON value (an entry, or another member of the document) of a streamed file."""
+"""Largest single JSON value (an entry, or another member of the document) of a streamed file.
+
+The names of a streamed document's top-level members may add up to at most this many
+characters too."""
+MAX_JSON_MEMBERS = 1024
+"""Most top-level members of a streamed JSON document (only ``format``, ``version`` and
+``entries`` are read; the values of the others are checked and then dropped)."""
 SNIFF_BYTES = 1024 * 1024
+"""How much of a file's content decides its format when the extension does not."""
 FORMATS = ("json", "jsonl", "csv", "text")
 EXTENSIONS: Mapping[str, str] = MappingProxyType({".json": "json", ".jsonl": "jsonl", ".ndjson": "jsonl", ".csv": "csv"})
 """Extensions that decide the format; other files (text, rotated backups) are recognised by content."""
@@ -115,8 +128,10 @@ _QUOTED = re.compile(rb'"([^"]*(?:""[^"]*)*)"')
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _DIGITS = re.compile(r"[0-9]{1,20}")
 _JSON_WHITESPACE = b" \t\r\n"
-_TEXT_WHITESPACE = " \t\r\n"
+_JSON_SPACE = re.compile(r"[ \t\r\n]*")
 _PROGRESS_EVERY = 1000
+_PROGRESS_BYTES = 8 * 1024 * 1024
+"""Progress is reported (and cancellation noticed) at least once per this many bytes read."""
 
 
 class LoadResult(NamedTuple):
@@ -154,6 +169,7 @@ class _Collector:
     """Entries of one read, with the limits, lenient-mode bookkeeping and progress."""
 
     __slots__ = (
+        "_polled",
         "_ticks",
         "chars",
         "entries",
@@ -195,6 +211,7 @@ class _Collector:
         self.incomplete_tail = False
         self.total = total
         self._ticks = 0
+        self._polled = 0
 
     @property
     def full(self) -> bool:
@@ -231,10 +248,24 @@ class _Collector:
         self.tick()
 
     def tick(self) -> None:
+        """Count a unit of work (a line, a record, a chunk) and report progress now and then.
+
+        Progress is reported every :data:`_PROGRESS_EVERY` ticks and whenever
+        :data:`_PROGRESS_BYTES` more bytes were read since the last report; the callback
+        may raise :class:`~.errors.Cancelled`.
+        """
         self._ticks += 1
-        if self.progress is not None and self._ticks % _PROGRESS_EVERY == 0:
-            done = self.source.bytes_read if self.source is not None else len(self.entries)
-            self.progress(done, max(self.total, done))
+        progress = self.progress
+        if progress is None:
+            return
+        source = self.source
+        if self._ticks % _PROGRESS_EVERY == 0 or (
+            source is not None and source.bytes_read - self._polled >= _PROGRESS_BYTES
+        ):
+            done = source.bytes_read if source is not None else len(self.entries)
+            if source is not None:
+                self._polled = done
+            progress(done, max(self.total, done))
 
     def result(self, fmt: str, origin: float | None = None) -> ReadResult:
         reason = None
@@ -358,6 +389,8 @@ def _loads(text: str, *, max_containers: int | None = None) -> Any:
         raise
     except RecursionError:
         raise ParseError(_TOO_DEEP) from None
+    except MemoryError:
+        raise LimitError("the JSON document is too large to read") from None
     except json.JSONDecodeError as exc:
         raise _Truncated(f"invalid JSON: {exc.msg}", line=exc.lineno, offset=exc.pos) from None
     except ValueError as exc:
@@ -497,10 +530,11 @@ def from_json(
 class _JsonStream:
     """Incremental access to the decoded text of a large JSON document."""
 
-    __slots__ = ("_decoder", "_json", "_source", "chars_before", "eof", "lines_before", "pos", "text")
+    __slots__ = ("_decoder", "_json", "_source", "_tick", "chars_before", "eof", "lines_before", "pos", "text")
 
-    def __init__(self, source: LineSource) -> None:
+    def __init__(self, source: LineSource, tick: Callable[[], None] | None = None) -> None:
         self._source = source
+        self._tick = tick
         self._decoder = codecs.getincrementaldecoder("utf-8")("strict")
         self._json = _decoder()
         self.text = ""
@@ -513,6 +547,8 @@ class _JsonStream:
         """Decode more input until ``wanted`` characters are buffered past ``pos``."""
         while len(self.text) - self.pos < wanted and not self.eof:
             raw = self._source.read_chunk(max(wanted, 1 << 16))
+            if self._tick is not None:
+                self._tick()  # progress, and a chance to notice a cancellation, for every chunk
             try:
                 piece = self._decoder.decode(raw, final=not raw)
             except UnicodeDecodeError:
@@ -535,9 +571,9 @@ class _JsonStream:
 
     def skip_whitespace(self) -> None:
         while True:
-            text, pos = self.text, self.pos
-            while pos < len(text) and text[pos] in _TEXT_WHITESPACE:
-                pos += 1
+            text = self.text
+            # One C-level match over the buffered text, which more() keeps bounded.
+            pos = _JSON_SPACE.match(text, self.pos).end()  # type: ignore[union-attr]
             self.pos = pos
             if pos < len(text) or not self.more(1):
                 return
@@ -554,7 +590,7 @@ class _JsonStream:
         return char
 
     def value(self) -> tuple[Any, str]:
-        """The next JSON value and its source text."""
+        """The next JSON value and its source text (at most :data:`MAX_VALUE_CHARS` long)."""
         self.skip_whitespace()
         lookahead = MAX_NUMBER_CHARS + 2
         while True:
@@ -565,6 +601,8 @@ class _JsonStream:
                 raise
             except RecursionError:
                 raise ParseError(_TOO_DEEP, **self.where(start)) from None
+            except MemoryError:
+                raise LimitError("a JSON value is too large to read", **self.where(start)) from None
             except json.JSONDecodeError as exc:
                 if self._grow(start):
                     continue
@@ -573,6 +611,8 @@ class _JsonStream:
                 raise ParseError(f"invalid JSON: {exc}", **self.where(start)) from None
             if end + lookahead > len(self.text) and self._grow(start):
                 continue  # a number could continue past the buffered text
+            if end - start > MAX_VALUE_CHARS:
+                raise LimitError(f"a JSON value is longer than {MAX_VALUE_CHARS} characters", **self.where(start))
             self.pos = end
             return value, self.text[start:end]
 
@@ -581,14 +621,21 @@ class _JsonStream:
         if self.eof:
             return False
         if buffered > MAX_VALUE_CHARS:
-            raise ParseError(f"a JSON value is longer than {MAX_VALUE_CHARS} characters", **self.where(start))
-        self.more(max(2 * buffered, 1 << 16))
+            raise LimitError(f"a JSON value is longer than {MAX_VALUE_CHARS} characters", **self.where(start))
+        # Never buffer much more than the longest value allowed (plus a number's look-ahead).
+        self.more(min(max(2 * buffered, 1 << 16), MAX_VALUE_CHARS + MAX_NUMBER_CHARS + 3))
         return True
 
 
 def _stream_json(source: LineSource, collector: _Collector) -> None:
-    """Read a JSON document entry by entry (for files too large to parse at once)."""
-    stream = _JsonStream(source)
+    """Read a JSON document entry by entry (for files too large to parse at once).
+
+    Only the entries and the ``format`` and ``version`` members are kept; any other
+    top-level member is parsed (so the document is still checked) and dropped.  At
+    most :data:`MAX_JSON_MEMBERS` members whose names add up to at most
+    :data:`MAX_VALUE_CHARS` characters are accepted.
+    """
+    stream = _JsonStream(source, collector.tick)
     limit = 4 * collector.max_entries + 1024
     containers = 1
 
@@ -630,7 +677,8 @@ def _stream_json(source: LineSource, collector: _Collector) -> None:
         entries(2, counted=True)
     elif first == "{":
         stream.pos += 1
-        seen: dict[str, Any] = {}
+        seen: dict[str, Any] = {}  # every member name; a value only for "format" and "version"
+        key_chars = 0
         if stream.peek() == "}":
             stream.pos += 1
         else:
@@ -640,14 +688,21 @@ def _stream_json(source: LineSource, collector: _Collector) -> None:
                 key, _ = stream.value()
                 if key in seen:
                     raise ParseError(f"duplicate key {short_repr(key)}")
+                if len(seen) >= MAX_JSON_MEMBERS:
+                    raise LimitError(f"the JSON document has more than {MAX_JSON_MEMBERS:,} top-level members")
+                key_chars += len(key)
+                if key_chars > MAX_VALUE_CHARS:
+                    raise LimitError(f"the names of the JSON document's members are longer than {MAX_VALUE_CHARS} characters")
                 stream.expect(":", "':' delimiter")
                 if key == "entries" and stream.peek() == "[":
                     seen[key] = None
                     entries(3, counted=False)
                 else:
-                    seen[key] = parsed(2)
+                    value = parsed(2)
                     if key == "entries":
-                        raise ParseError(f"'entries' must be an array, found {_json_type(seen[key])}")
+                        raise ParseError(f"'entries' must be an array, found {_json_type(value)}")
+                    seen[key] = value if key in ("format", "version") else None
+                    del value  # an unknown member is not kept
                 if key in ("format", "version"):
                     _check_header(seen)
                 if stream.expect(",}", "',' delimiter") == "}":
@@ -705,6 +760,7 @@ def read_jsonl(
             continue
         if found is None:
             return collector.result("jsonl")
+        collector.tick()  # every line, so a file of blank lines can be cancelled too
         raw, terminator = found
         if not raw.strip(_JSON_WHITESPACE):
             continue
@@ -794,6 +850,7 @@ def _iter_csv_records(
     max_record_bytes: int,
     on_error: Callable[[ParseError, bool], None] | None = None,
     resync: bool = False,
+    on_line: Callable[[], None] | None = None,
 ) -> Any:
     """Yield ``(first line, fields, unterminated)`` for every record.
 
@@ -803,13 +860,16 @@ def _iter_csv_records(
     ``on_error(problem, unterminated)`` is called for a record that cannot be parsed
     (it may re-raise); without it, the problem is raised.  With ``resync`` only the
     first line of a broken record is dropped and reading starts again on the next
-    line, so a stray quote cannot swallow the records after it.
+    line, so a stray quote cannot swallow the records after it.  ``on_line()`` is
+    called for every line taken (for progress; it may raise).
     """
-    pending: list[tuple[int, bytes, bytes]] = []
+    pending: deque[tuple[int, bytes, bytes]] = deque()
 
     def next_line() -> tuple[int, bytes, bytes] | None:
+        if on_line is not None:
+            on_line()
         if pending:
-            return pending.pop(0)
+            return pending.popleft()
         offset = source.offset
         try:
             found = source.read_line(max_length=max_record_bytes, cr=True)
@@ -856,7 +916,7 @@ def _iter_csv_records(
                 if resync and len(pieces) > 1 and used == 0:
                     on_error(exc, False)
                     line += 1 if pieces[0][2] else 0
-                    pending[:0] = pieces[1:]
+                    pending.extendleft(reversed(pieces[1:]))  # read again, in order, in O(1) each
                     break
                 line += record.count(b"\n", used) + record.count(b"\r", used) - record.count(b"\r\n", used)
                 on_error(exc, at_end)
@@ -970,6 +1030,7 @@ def read_csv(
         max_record_bytes=MAX_RECORD_BYTES,
         on_error=on_error if (lenient or allow_incomplete_tail) else None,
         resync=lenient,
+        on_line=collector.tick,
     )
     header_line = 0
     for header_line, header, _ in records:
@@ -1089,6 +1150,7 @@ def read_text(
             continue
         if found is None:
             break
+        collector.tick()  # every line: header, skipped and continuation lines too
         raw, terminator = found
         last = not terminator and source.eof()
         try:
@@ -1231,6 +1293,50 @@ def load_entries(
     return LoadResult(fmt, entries)
 
 
+def read_stream(
+    fmt: str,
+    handle: BinaryIO,
+    size: int,
+    *,
+    lenient: bool = False,
+    allow_incomplete_tail: bool = True,
+    max_entries: int = MAX_ENTRIES,
+    max_chars: int = MAX_TEXT_CHARS,
+    max_bytes: int = MAX_FILE_BYTES,
+    progress: Progress | None = None,
+    keep_newest: bool = False,
+) -> ReadResult:
+    """Read the timeline in ``handle``, a file opened in binary mode, as a stream.
+
+    ``fmt`` is one of :data:`FORMATS` and ``size`` the file size (for progress
+    reports, and to choose how a JSON document is read: one of up to
+    :data:`MAX_INPUT_BYTES` is parsed as a whole, a larger one entry by entry).
+    ``progress(bytes read, size)`` is called regularly and may raise
+    :class:`~.errors.Cancelled`.  With ``keep_newest`` a file with more than
+    ``max_entries`` entries or ``max_chars`` characters of text gives its newest
+    entries that fit instead of a :class:`LimitError`.  Running out of memory is
+    reported as a :class:`LimitError` too.
+    """
+    if fmt not in FORMATS:
+        raise ValueError(f"unknown format {fmt!r}; expected one of {', '.join(FORMATS)}")
+    check_limit(size, "size")
+    try:
+        return _read_stream(
+            fmt,
+            handle,
+            size,
+            lenient=lenient,
+            allow_incomplete_tail=allow_incomplete_tail,
+            max_entries=max_entries,
+            max_chars=max_chars,
+            max_bytes=max_bytes,
+            progress=progress,
+            keep_newest=keep_newest,
+        )
+    except MemoryError:
+        raise LimitError("the file needs more memory than is available") from None
+
+
 def _read_stream(
     fmt: str,
     handle: BinaryIO,
@@ -1275,74 +1381,3 @@ def _read_stream(
     if fmt == "csv":
         return read_csv(handle, **options)
     return read_text(handle, **options)
-
-
-def load_file(
-    path: str | os.PathLike[str],
-    fmt: str | None = None,
-    *,
-    lenient: bool = False,
-    allow_incomplete_tail: bool = True,
-    max_entries: int = MAX_ENTRIES,
-    max_chars: int = MAX_TEXT_CHARS,
-    max_bytes: int = MAX_FILE_BYTES,
-    progress: Progress | None = None,
-    keep_newest: bool = False,
-) -> ReadResult:
-    """Read the timeline in the file at ``path`` as a stream.
-
-    The format is taken from ``fmt``, else from the extension, else from the first
-    MiB of content.  ``progress(bytes read, file size)`` is called regularly and may
-    raise :class:`~.errors.Cancelled`.  A file larger than ``max_bytes`` raises
-    :class:`ParseError`; ``OSError`` is propagated unchanged.  With ``keep_newest``
-    a file with more than ``max_entries`` entries or ``max_chars`` characters of
-    text gives its newest entries that fit instead of a :class:`LimitError`.
-    """
-    check_limit(max_bytes, "max_bytes")
-    if fmt is not None and fmt not in FORMATS:
-        raise ValueError(f"unknown format {fmt!r}; expected one of {', '.join(FORMATS)}")
-    with open(path, "rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        if size > max_bytes:
-            raise LimitError(f"the file is larger than {max_bytes} bytes")
-        chosen = fmt or _detect_handle(handle, os.fspath(path))
-        return _read_stream(
-            chosen,
-            handle,
-            size,
-            lenient=lenient,
-            allow_incomplete_tail=allow_incomplete_tail,
-            max_entries=max_entries,
-            max_chars=max_chars,
-            max_bytes=max_bytes,
-            progress=progress,
-            keep_newest=keep_newest,
-        )
-
-
-def _detect_handle(handle: BinaryIO, name: str) -> str:
-    chosen = _extension_format(name)
-    if chosen is None:
-        head = handle.read(SNIFF_BYTES)
-        handle.seek(0)
-        chosen = _sniff(LineSource(head, max_bytes=SNIFF_BYTES).peek(SNIFF_BYTES))
-    return chosen
-
-
-def detect_file_format(path: str | os.PathLike[str]) -> str:
-    """The format :func:`load_file` would read ``path`` as (by extension, else by content)."""
-    with open(path, "rb") as handle:
-        return _detect_handle(handle, os.fspath(path))
-
-
-def read_file(path: str | os.PathLike[str], *, max_bytes: int = MAX_INPUT_BYTES) -> bytes:
-    """The bytes of ``path``; a file larger than ``max_bytes`` raises :class:`ParseError`.
-
-    At most ``max_bytes + 1`` bytes are read.  ``OSError`` is propagated unchanged.
-    """
-    check_limit(max_bytes, "max_bytes")
-    with open(path, "rb") as handle:
-        data = handle.read(max_bytes + 1)
-    if len(data) > max_bytes:
-        raise ParseError(f"the file is larger than {max_bytes} bytes")
-    return data

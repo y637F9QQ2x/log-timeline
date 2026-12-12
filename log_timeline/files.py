@@ -1,15 +1,23 @@
-"""Append log entries to a size-capped file with numbered backups.
+"""The file system side of Log Timeline: the rotating log file, atomic exports and reading files.
 
-:class:`FileSink` writes one record per entry (a :func:`~.formatter.format_entry`
-block for ``"text"``, a :func:`~.exporters.json_line` line for ``"jsonl"``) as UTF-8
+Everything that opens, renames, copies, truncates, locks or removes files lives here,
+outside the pure ``core`` package; the parsing and rendering it relies on are core
+functions (:func:`~.core.importers.read_stream`, :func:`~.core.logrecords.render_record`).
+
+:class:`FileSink` writes one record per entry (a :func:`~.core.formatter.format_entry`
+block for ``"text"``, a :func:`~.core.exporters.json_line` line for ``"jsonl"``) as UTF-8
 with LF line endings on every platform.  Before a record that would push the file
-past ``max_size`` bytes is written, the file is rotated like ``logrotate`` numbering:
-``path.N`` is discarded, ``path.N-1`` becomes ``path.N``, ..., ``path`` becomes
-``path.1``, and writing continues in a fresh ``path`` (a missing backup is a gap
-that is filled first, so no older backup is dropped while a slot is free).  With
-``rotation_count == 0`` the file is truncated instead, so disk usage stays bounded
-either way.  A single record larger than ``max_size`` is still written, alone, into
-a fresh file.
+past ``max_size`` bytes is written, the file is rotated with the usual numbered
+backups: ``path.N-1`` becomes ``path.N`` (replacing the oldest backup, which is how
+it is dropped), ..., ``path`` becomes ``path.1``, and writing continues in a fresh
+``path`` (a missing backup is a gap that is filled first, so no older backup is
+dropped while a slot is free).  With ``rotation_count == 0`` the file is truncated
+instead, so disk usage stays bounded either way.  A single record larger than
+``max_size`` is still written, alone, into a fresh file.
+
+Files are only created, renamed, appended to and truncated.  The one deletion is
+:func:`_remove_own_temporary`, which removes a temporary file that the same call
+created exclusively and could not use (see there for the short list of callers).
 
 A rename fails on Windows while another program (a viewer, a tail tool, a virus
 scanner, the plugin's own reader) has the file open.  Such a sharing violation does
@@ -38,29 +46,57 @@ process holds the lock, this sink writes to ``<name>.<pid><ext>`` next to the fi
 instead and :attr:`FileSink.fallback_reason` says why.
 
 :meth:`FileSink.close` releases the file handle (and the lock); a later write
-reopens it.  I/O failures raise :class:`~.errors.SinkError` and leave the sink ready
-to retry.  All methods are thread-safe.
+reopens it.  I/O failures raise :class:`~.core.errors.SinkError` and leave the sink
+ready to retry.  All methods are thread-safe.
 
 :class:`SinkWriter` moves the encoding and the disk I/O off the threads that log: it
 queues entries and writes them in batches on its own thread.
+
+The temporary files of an export and of a rotation by copy get random names and are
+created exclusively (never through a name that already exists, a planted symbolic
+link included).
+
+:func:`load_file` reads a timeline file as a stream.  Only regular files are read: a
+FIFO, a device or a directory is refused before it is opened.
 """
 
 from __future__ import annotations
 
+import contextlib
 import errno
-import json
 import os
-import re
 import shutil
+import stat
 import sys
 import threading
 from collections import deque
-from typing import BinaryIO, Callable, Iterable
+from typing import BinaryIO, Callable, Iterable, Iterator
 
-from .errors import SinkError
-from .exporters import json_line
-from .formatter import RECORD_START, UtcOffset, format_entry
-from .models import LogEntry
+from .core.bytereader import check_limit
+from .core.errors import LimitError, ParseError, SinkError
+from .core.exporters import Progress
+from .core.formatter import UtcOffset
+from .core.importers import (
+    FORMATS,
+    MAX_ENTRIES,
+    MAX_FILE_BYTES,
+    MAX_INPUT_BYTES,
+    MAX_TEXT_CHARS,
+    SNIFF_BYTES,
+    ReadResult,
+    detect_format,
+    read_stream,
+)
+from .core.logrecords import (
+    LINE_FORMATS,
+    MAX_MAX_SIZE,
+    MAX_ROTATION_COUNT,
+    MIN_MAX_SIZE,
+    is_json_object,
+    last_text_record,
+    render_record,
+)
+from .core.models import LogEntry
 
 __all__ = [
     "LINE_FORMATS",
@@ -73,14 +109,13 @@ __all__ = [
     "SUBMIT_WAIT_SECONDS",
     "FileSink",
     "SinkWriter",
+    "detect_file_format",
+    "load_file",
+    "read_file",
     "write_chunks_atomic",
     "write_text_atomic",
 ]
 
-LINE_FORMATS = ("text", "jsonl")
-MIN_MAX_SIZE = 1024
-MAX_MAX_SIZE = 1 << 30
-MAX_ROTATION_COUNT = 100
 MAX_TAIL_SCAN = 4 * 1024 * 1024
 """How far back from the end the repair of an incomplete last record looks for its start."""
 MAX_PENDING = 65_536
@@ -88,14 +123,13 @@ MAX_PENDING = 65_536
 MAX_BATCH = 4096
 """Most entries a :class:`SinkWriter` writes (and flushes) at once."""
 SUBMIT_WAIT_SECONDS = 2.0
-"""How long a logging thread waits for room in a full queue before the entry is left out of the file."""
+"""How long a logging thread waits for room in a full queue before the entry is left out of the file.
 
-# Any prefix of the start line of a record a sink writes (its time is absolute):
-# what a write that stopped inside the first line of a record leaves behind.
-_TORN_RECORD_START = re.compile(
-    r"\d{1,4}(?:-\d{0,2}(?:-\d{0,2}(?:T\d{0,2}(?::\d{0,2}(?::\d{0,2}(?:\.\d*)?(?:[Z+-].*)?)?)?)?)?)?",
-    re.ASCII | re.DOTALL,
-)
+Only the first entry that meets a full queue waits: while the disk stays stalled,
+later entries are left out at once (and counted) until the queue has drained by half."""
+
+_TEMPORARY_ATTEMPTS = 16
+_CREATE_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
 
 
 def _check_path(path: object) -> str:
@@ -116,6 +150,40 @@ def _check_int(value: object, name: str, low: int, high: int) -> int:
     if not low <= value <= high:
         raise ValueError(f"{name} must be between {low} and {high}")
     return value
+
+
+def _create_new(name: str) -> BinaryIO:
+    """``name`` newly created for writing; ``FileExistsError`` when the name is taken (a symlink too)."""
+    descriptor = os.open(name, _CREATE_NEW, 0o666)  # the umask applies, as with open()
+    try:
+        return os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        _remove_own_temporary(name)  # created exclusively just above, by this call
+        raise
+
+
+def _remove_own_temporary(path: str) -> None:
+    """Delete a temporary file that the calling function itself created, in this same call.
+
+    This is the only place where the plugin deletes a file, and the allowlist of its
+    callers is short and fixed (``tests/test_engineering_rules.py`` checks it):
+
+    * :func:`_create_new`, for the file it has just created when wrapping it fails;
+    * :func:`write_chunks_atomic`, for the export's temporary file when the export
+      fails or is cancelled;
+    * :meth:`FileSink._copy_or_postpone`, for the copy of a rotation by copy that
+      could not be moved into place.
+
+    Each of those names was created with ``O_CREAT | O_EXCL`` by the same call (so it
+    is never a file or link that existed before) and has not been handed over yet.
+    No log file, backup, lock file or any other file is ever deleted: the oldest
+    backup is dropped by renaming the next one over it.  Errors are ignored.
+    """
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 class FileSink:
@@ -140,7 +208,7 @@ class FileSink:
         self._rotation_count = _check_int(rotation_count, "rotation_count", 0, MAX_ROTATION_COUNT)
         if line_format not in LINE_FORMATS:
             raise ValueError(f"line_format must be one of {', '.join(LINE_FORMATS)}")
-        format_entry(LogEntry(0, "info"), precision=precision)  # validates the precision
+        render_record(LogEntry(0, "info"), precision=precision)  # validates the precision
         self._line_format = line_format
         self._utc_offset = utc_offset
         self._precision = precision
@@ -157,6 +225,7 @@ class FileSink:
         self._fallback: str | None = None
         self._postponed: str | None = None
         self._retry_size: int | None = None
+        self._shift_incomplete = False
 
     @property
     def path(self) -> str:
@@ -220,19 +289,14 @@ class FileSink:
 
     def render(self, entry: LogEntry) -> bytes:
         """The UTF-8 record written for ``entry`` (always ends with LF)."""
-        if not isinstance(entry, LogEntry):
-            raise TypeError(f"expected a LogEntry, not {type(entry).__name__}")
-        if self._line_format == "jsonl":
-            text = json_line(entry)
-        else:
-            text = format_entry(
-                entry,
-                utc_offset=self._utc_offset,
-                precision=self._precision,
-                show_thread=self._show_thread,
-                show_trace=self._show_trace,
-            )
-        return (text + "\n").encode("utf-8")
+        return render_record(
+            entry,
+            self._line_format,
+            utc_offset=self._utc_offset,
+            precision=self._precision,
+            show_thread=self._show_thread,
+            show_trace=self._show_trace,
+        )
 
     def write(self, entry: LogEntry) -> None:
         """Append one entry, rotating first when it would not fit."""
@@ -324,10 +388,10 @@ class FileSink:
         tail = handle.read(size - start)
         cut = tail.rfind(b"\n")
         if self._line_format == "jsonl":
-            if (cut >= 0 or start == 0) and not _is_json_object(tail[cut + 1 :]):
+            if (cut >= 0 or start == 0) and not is_json_object(tail[cut + 1 :]):
                 return self._cut_tail(handle, size, start + cut + 1)
         else:
-            record = _last_text_record(tail, whole=start == 0)
+            record = last_text_record(tail, whole=start == 0)
             if record is not None:
                 return self._cut_tail(handle, size, start + record)
         handle.seek(size)
@@ -399,15 +463,25 @@ class FileSink:
             return self._postpone(self._reopen(), exc)
         return self._rotated(self._reopen())
 
+    def shifting_path(self, index: int) -> str:
+        """The temporary name backup ``index`` has while a full set of backups shifts."""
+        return self.backup_path(index) + ".shifting"
+
     def _push_backup(self, source: str) -> None:
         """Make ``source`` backup 1: shift the backups up as far as the first missing one.
 
-        When every slot is taken the oldest backup is dropped, but only once the
-        rest has succeeded.  On any ``OSError`` every rename done so far is undone
-        and the error propagates, so nothing has moved.
+        Nothing is deleted.  When every slot is taken, the backups that shift are
+        first renamed aside (to :meth:`shifting_path`), and only when all of them
+        could be is the oldest backup dropped, by renaming the next one over it
+        (``os.replace``).  So a backup that another program holds open stops the
+        rotation before anything is lost.  On any ``OSError`` every rename done so
+        far is undone and the error propagates, so nothing has moved (after the
+        oldest backup was replaced, an error is possible only through a second,
+        unrelated failure; that backup was being dropped anyway).
         """
+        if self._shift_incomplete:  # an undo failed earlier: put those backups back first
+            self._shift_incomplete = not self._restore_shifting()
         count = self._rotation_count
-        dropping = self._path + ".dropping"
         done: list[tuple[str, str]] = []
 
         def move(old: str, new: str) -> None:
@@ -420,38 +494,85 @@ class FileSink:
                 oldest = self.backup_path(count)
                 if not os.path.isfile(oldest):
                     raise IsADirectoryError(errno.EISDIR, "the name of the oldest backup is taken by a directory", oldest)
-                move(oldest, dropping)
-                gap = count
-            for index in range(gap - 1, 0, -1):
-                try:
-                    move(self.backup_path(index), self.backup_path(index + 1))
-                except FileNotFoundError:
-                    pass  # deleted meanwhile: one gap more
+                aside = []
+                for index in range(count - 1, 0, -1):
+                    try:
+                        move(self.backup_path(index), self.shifting_path(index))
+                    except FileNotFoundError:
+                        continue  # deleted meanwhile: nothing to shift from this slot
+                    aside.append(index)
+                for index in aside:  # oldest first: the first rename replaces the oldest backup
+                    move(self.shifting_path(index), self.backup_path(index + 1))
+            else:
+                for index in range(gap - 1, 0, -1):
+                    try:
+                        move(self.backup_path(index), self.backup_path(index + 1))
+                    except FileNotFoundError:
+                        pass  # deleted meanwhile: one gap more
             move(source, self.backup_path(1))
         except OSError:
             for old, new in reversed(done):
                 try:
                     os.replace(new, old)
                 except OSError:
-                    pass
+                    self._shift_incomplete = True
             raise
-        _remove_quietly(dropping)
+
+    def _restore_shifting(self) -> bool:
+        """Rename backups left aside by an interrupted shift back to their own slots.
+
+        A backup is renamed back only while its slot is free, so nothing is ever
+        replaced; the backups keep their order, with gaps that the next rotation
+        fills.  Returns ``False`` when one could not be renamed back yet.
+        """
+        restored = True
+        for index in range(1, MAX_ROTATION_COUNT + 1):
+            aside = self.shifting_path(index)
+            if os.path.isfile(aside) and not os.path.lexists(self.backup_path(index)):
+                try:
+                    os.replace(aside, self.backup_path(index))
+                except OSError:
+                    restored = False  # tried again later
+        return restored
 
     def _copy_or_postpone(self, handle: BinaryIO, exc: OSError) -> BinaryIO:
-        """The file cannot be renamed: postpone, or once it is twice too large, copy and truncate it."""
+        """The file cannot be renamed: postpone, or once it is twice too large, copy and truncate it.
+
+        The copy gets a random name (``<path>.<random>.copying``) and is created
+        exclusively, so a file or link that already has its name is never written
+        through, replaced or removed.  Only a copy this call created is removed again
+        when it cannot be moved into place.
+        """
         if self._size < 2 * self._max_size:
             return self._postpone(handle, exc)
-        copy = self._path + ".copying"
+        copy: str | None = None  # set only once this call has created the file
         try:
-            shutil.copyfile(self._path, copy)
+            with open(self._path, "rb") as source, self._create_copy() as (copy, target):
+                shutil.copyfileobj(source, target)
             self._push_backup(copy)
         except OSError as copy_exc:
-            _remove_quietly(copy)
+            if copy is not None:
+                _remove_own_temporary(copy)  # created exclusively by this call
             if not _in_use(copy_exc):
                 raise
             return self._postpone(handle, copy_exc)
         handle.truncate(0)
         return self._rotated(handle)
+
+    @contextlib.contextmanager
+    def _create_copy(self) -> Iterator[tuple[str, BinaryIO]]:
+        """``(name, handle)`` of a new file ``<path>.<random>.copying``, created exclusively."""
+        for attempt in range(1, _TEMPORARY_ATTEMPTS + 1):
+            name = f"{self._path}.{os.urandom(8).hex()}.copying"
+            try:
+                handle = _create_new(name)
+            except FileExistsError:
+                if attempt == _TEMPORARY_ATTEMPTS:
+                    raise
+                continue  # someone else's file: left alone, another name is tried
+            with handle:
+                yield name, handle
+            return
 
     def _reopen(self) -> BinaryIO:
         handle = open(self._path, "ab")
@@ -459,14 +580,21 @@ class FileSink:
         return handle
 
     def _recover_rotation(self) -> None:
-        """Finish a rotation that a crash interrupted, and remove what it left behind."""
+        """Finish a rotation that a crash interrupted.
+
+        Backups left aside by an interrupted shift go back to their slots, and a file
+        renamed to ``.rotating`` becomes the newest backup.  A partial copy of an
+        interrupted rotation by copy (``<path>.<random>.copying``) is left alone: it
+        was created by an earlier call, and its data is still in the file itself.
+        """
+        if not self._restore_shifting():
+            self._shift_incomplete = True
         moving = self._path + ".rotating"
         if self._rotation_count > 0 and os.path.isfile(moving):
             try:
                 self._push_backup(moving)
             except OSError:
                 pass  # tried again the next time the file is opened
-        _remove_quietly(self._path + ".copying")  # the data is still in the file itself
 
     def _postpone(self, handle: BinaryIO, exc: OSError) -> BinaryIO:
         name = os.path.basename(exc.filename) if isinstance(exc.filename, str) else os.path.basename(self._path)
@@ -494,50 +622,12 @@ class FileSink:
                 pass
 
 
-def _is_json_object(fragment: bytes) -> bool:
-    try:
-        return isinstance(json.loads(fragment.decode("utf-8")), dict)
-    except (ValueError, RecursionError):
-        return False
-
-
 _SHARING_VIOLATIONS = (32, 33)  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
 
 
 def _in_use(exc: OSError) -> bool:
     """Whether ``exc`` means another program has the file open (only Windows refuses that)."""
     return getattr(exc, "winerror", None) in _SHARING_VIOLATIONS
-
-
-def _last_text_record(tail: bytes, *, whole: bool) -> int | None:
-    """Where the incomplete last record of a text log file starts in ``tail``.
-
-    ``tail`` is the end of the file and does not end with a line break; ``whole``
-    says it is the whole file.  A sink's record is a start line (an absolute time,
-    the level, the session and the logger) followed by continuation lines that
-    start with a space.  When the unterminated last line is the start line (or a
-    piece of it), the record starts there; when it is a continuation line, the
-    record starts at the nearest start line before it.  ``None`` when that line is
-    not within ``tail`` or the text does not look like a log file record, so
-    nothing is cut that the sink did not write.
-    """
-    begin = tail.rfind(b"\n") + 1
-    if begin == 0 and not whole:
-        return None  # the line may start before the scanned tail
-    if not tail.startswith(b" ", begin):
-        torn = tail[begin:].decode("utf-8", "replace")
-        return begin if _TORN_RECORD_START.fullmatch(torn) is not None else None
-    while begin > 0:
-        start = tail.rfind(b"\n", 0, begin - 1) + 1
-        if start == 0 and not whole:
-            return None
-        line = tail[start : begin - 1].decode("utf-8", "replace")
-        if RECORD_START.match(line) is not None and not line.startswith(" "):
-            return start
-        if not line.startswith(" "):
-            return None  # neither a start line nor a continuation line
-        begin = start
-    return None
 
 
 def _close_quietly(sink: FileSink) -> None:
@@ -556,22 +646,24 @@ _BARRIER = 3
 class SinkWriter:
     """Writes log entries to the current :class:`FileSink` on a background thread.
 
-    :meth:`submit` only queues the entry, so the thread that logs never waits for
-    the disk; the writer thread renders and writes what has queued up in batches
-    of up to :data:`MAX_BATCH` records with one flush each.  Commands are carried
-    out in the order they were given: :meth:`set_sink` closes the previous sink only
-    after every entry queued before it has been written to it, so the next sink
-    never meets the previous one's lock.  When a write fails, the sink is closed,
-    ``on_error(sink, reason)`` is called on the writer thread and entries are
-    discarded until the next :meth:`set_sink`.
+    :meth:`submit` only queues the entry; the writer thread renders and writes what
+    has queued up in batches of up to :data:`MAX_BATCH` records with one flush each.
+    Commands are carried out in the order they were given: :meth:`set_sink` closes
+    the previous sink only after every entry queued before it has been written to
+    it, so the next sink never meets the previous one's lock.  When a write fails,
+    the sink is closed, ``on_error(sink, reason)`` is called on the writer thread and
+    entries are discarded until the next :meth:`set_sink`.
 
-    When :data:`MAX_PENDING` entries are queued (the disk does not keep up), a
-    logging thread waits up to ``wait`` seconds for room; after that the entry is
-    left out of the file and counted in :attr:`dropped`.  ``on_thread_start`` runs
-    first on every writer thread (for example to keep messages it logs from being
-    captured).  The thread is a daemon and ends when there is no sink and nothing
-    is queued; the next command starts a new one.  Entries are on disk only once
-    their batch is written, so a hard crash of the process loses the ones still
+    When :data:`MAX_PENDING` entries are queued (the disk does not keep up), the
+    logging thread that meets the full queue waits up to ``wait`` seconds for room;
+    when none frees up, the entry is left out of the file and counted in
+    :attr:`dropped`.  While the disk stays stalled, later entries are left out at
+    once instead of waiting again, until the writer has drained the queue by half,
+    so a stalled disk costs a logging thread at most one wait.  ``on_thread_start``
+    runs first on every writer thread (for example to keep messages it logs from
+    being captured).  The thread is a daemon and ends when there is no sink and
+    nothing is queued; the next command starts a new one.  Entries are on disk only
+    once their batch is written, so a hard crash of the process loses the ones still
     queued; :meth:`barrier` and :meth:`wait` let a caller wait until they are written
     (for example when the program exits normally).
     """
@@ -598,6 +690,7 @@ class SinkWriter:
         self._given = 0
         self._done = 0
         self._dropped = 0
+        self._dropping = False
         self._sink: FileSink | None = None
         self._thread: threading.Thread | None = None
 
@@ -627,7 +720,8 @@ class SinkWriter:
             raise TypeError(f"expected a LogEntry, not {type(entry).__name__}")
         with self._cond:
             if self._queued_entries >= self._max_pending and threading.current_thread() is not self._thread:
-                if not self._cond.wait_for(lambda: self._queued_entries < self._max_pending, self._wait):
+                if self._dropping or not self._cond.wait_for(lambda: self._queued_entries < self._max_pending, self._wait):
+                    self._dropping = True  # the disk is stalled: do not wait again until it catches up
                     self._dropped += 1
                     return False
             self._queued_entries += 1
@@ -702,6 +796,8 @@ class SinkWriter:
                     while self._queue and self._queue[0][0] == _ENTRY and len(batch) < MAX_BATCH:
                         batch.append(self._queue.popleft()[1])  # type: ignore[arg-type]
                     self._queued_entries -= len(batch)
+                    if self._queued_entries <= self._max_pending // 2:
+                        self._dropping = False  # caught up: a full queue is waited for again
                     self._cond.notify_all()  # room for waiting submitters
             try:
                 self._carry_out(kind, payload, batch)
@@ -777,7 +873,7 @@ def write_text_atomic(path: str | os.PathLike[str], text: str) -> int:
 
     Returns the number of bytes written.  An existing file is replaced only once the
     new content is complete on disk; on failure the temporary file is removed and
-    :class:`~.errors.SinkError` is raised.
+    :class:`~.core.errors.SinkError` is raised.
     """
     if not isinstance(text, str):
         raise TypeError(f"text must be a str, not {type(text).__name__}")
@@ -789,14 +885,27 @@ def write_chunks_atomic(path: str | os.PathLike[str], chunks: Iterable[str]) -> 
 
     The pieces are encoded and written as they come, so the whole text never has to
     be in memory.  When producing a piece raises (for example
-    :class:`~.errors.Cancelled`), the temporary file is removed, ``path`` is left
-    untouched and the exception propagates.
+    :class:`~.core.errors.Cancelled`), the temporary file is removed, ``path`` is left
+    untouched and the exception propagates.  The temporary file next to ``path``
+    gets a random name and is created exclusively: a name that is already taken (by a
+    planted symbolic link, for example) is never written through or removed, another
+    name is tried instead.
     """
     target = _check_path(path)
-    temporary = f"{target}.{os.getpid()}-{threading.get_ident()}.tmp"
+    temporary: str | None = None  # set only once this call has created the file
     size = 0
     try:
-        with open(temporary, "wb") as handle:
+        for attempt in range(1, _TEMPORARY_ATTEMPTS + 1):
+            name = f"{target}.{os.urandom(8).hex()}.tmp"
+            try:
+                handle = _create_new(name)
+            except FileExistsError:
+                if attempt == _TEMPORARY_ATTEMPTS:
+                    raise
+                continue  # someone else's file: left alone, another name is tried
+            temporary = name
+            break
+        with handle:
             for chunk in chunks:
                 if not isinstance(chunk, str):
                     raise TypeError(f"text must be a str, not {type(chunk).__name__}")
@@ -808,18 +917,119 @@ def write_chunks_atomic(path: str | os.PathLike[str], chunks: Iterable[str]) -> 
                 os.fsync(handle.fileno())
             except OSError:
                 pass  # some file systems cannot sync; the rename below is still atomic
-        os.replace(temporary, target)
+        os.replace(temporary, target)  # type: ignore[arg-type]
     except OSError as exc:
-        _remove_quietly(temporary)
+        if temporary is not None:
+            _remove_own_temporary(temporary)  # created exclusively by this call
         raise SinkError(f"cannot write {target}: {exc}") from exc
     except BaseException:
-        _remove_quietly(temporary)
+        if temporary is not None:
+            _remove_own_temporary(temporary)  # created exclusively by this call
         raise
     return size
 
 
-def _remove_quietly(path: str) -> None:
+# --------------------------------------------------------------- reading files
+
+
+def _check_regular(handle: BinaryIO, name: str) -> os.stat_result:
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        raise ParseError(f"{name} is not a regular file")
+    return info
+
+
+def _open_regular(path: str | os.PathLike[str]) -> BinaryIO:
+    """``path`` opened for reading; anything but a regular file raises :class:`ParseError`.
+
+    The type is checked before the file is opened (opening a FIFO would wait for a
+    writer) and again on the open handle, in case the name was swapped meanwhile.
+    """
+    name = os.fspath(path)
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise ParseError(f"{name} is not a regular file")
+    handle = open(path, "rb")
     try:
-        os.remove(path)
-    except OSError:
-        pass
+        _check_regular(handle, name)  # type: ignore[arg-type]
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _detect_handle(handle: BinaryIO, name: str) -> str:
+    """The format of the open file ``name``: by extension, else by its first bytes."""
+    head = handle.read(SNIFF_BYTES)
+    handle.seek(0)
+    return detect_format(head, name, max_bytes=SNIFF_BYTES)
+
+
+def load_file(
+    path: str | os.PathLike[str],
+    fmt: str | None = None,
+    *,
+    handle: BinaryIO | None = None,
+    lenient: bool = False,
+    allow_incomplete_tail: bool = True,
+    max_entries: int = MAX_ENTRIES,
+    max_chars: int = MAX_TEXT_CHARS,
+    max_bytes: int = MAX_FILE_BYTES,
+    progress: Progress | None = None,
+    keep_newest: bool = False,
+) -> ReadResult:
+    """Read the timeline in the file at ``path`` as a stream.
+
+    The format is taken from ``fmt``, else from the extension, else from the first
+    MiB of content.  ``progress(bytes read, file size)`` is called regularly and may
+    raise :class:`~.core.errors.Cancelled`.  A file larger than ``max_bytes`` raises
+    :class:`~.core.errors.LimitError`, and anything but a regular file (a FIFO, a
+    device, a directory) :class:`~.core.errors.ParseError`; ``OSError`` is propagated
+    unchanged.  With ``keep_newest`` a file with more than ``max_entries`` entries or
+    ``max_chars`` characters of text gives its newest entries that fit instead of a
+    :class:`~.core.errors.LimitError`.  ``handle``, a file already opened in binary
+    mode at its start, is read instead of opening ``path`` (which then only names it).
+    """
+    check_limit(max_bytes, "max_bytes")
+    if fmt is not None and fmt not in FORMATS:
+        raise ValueError(f"unknown format {fmt!r}; expected one of {', '.join(FORMATS)}")
+    options = {
+        "lenient": lenient,
+        "allow_incomplete_tail": allow_incomplete_tail,
+        "max_entries": max_entries,
+        "max_chars": max_chars,
+        "max_bytes": max_bytes,
+        "progress": progress,
+        "keep_newest": keep_newest,
+    }
+    if handle is not None:
+        return _load_handle(handle, os.fspath(path), fmt, max_bytes, options)  # type: ignore[arg-type]
+    with _open_regular(path) as opened:
+        return _load_handle(opened, os.fspath(path), fmt, max_bytes, options)  # type: ignore[arg-type]
+
+
+def _load_handle(handle: BinaryIO, name: str, fmt: str | None, max_bytes: int, options: dict[str, object]) -> ReadResult:
+    size = _check_regular(handle, name).st_size
+    if size > max_bytes:
+        raise LimitError(f"the file is larger than {max_bytes} bytes")
+    chosen = fmt or _detect_handle(handle, name)
+    return read_stream(chosen, handle, size, **options)  # type: ignore[arg-type]
+
+
+def detect_file_format(path: str | os.PathLike[str]) -> str:
+    """The format :func:`load_file` would read ``path`` as (by extension, else by content)."""
+    with _open_regular(path) as handle:
+        return _detect_handle(handle, os.fspath(path))  # type: ignore[arg-type]
+
+
+def read_file(path: str | os.PathLike[str], *, max_bytes: int = MAX_INPUT_BYTES) -> bytes:
+    """The bytes of ``path``; a file larger than ``max_bytes`` raises :class:`~.core.errors.ParseError`.
+
+    At most ``max_bytes + 1`` bytes are read, and only from a regular file.  ``OSError``
+    is propagated unchanged.
+    """
+    check_limit(max_bytes, "max_bytes")
+    with _open_regular(path) as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ParseError(f"the file is larger than {max_bytes} bytes")
+    return data

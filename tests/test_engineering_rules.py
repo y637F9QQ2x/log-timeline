@@ -70,7 +70,8 @@ def test_the_file_lists_are_complete():
         "log_timeline/core/filters.py",
         "log_timeline/core/formatter.py",
         "log_timeline/core/exporters.py",
-        "log_timeline/core/sink.py",
+        "log_timeline/core/logrecords.py",
+        "log_timeline/files.py",
         "log_timeline/core/importers.py",
         "log_timeline/core/bytereader.py",
         "log_timeline/core/models.py",
@@ -103,12 +104,29 @@ def test_package_imports_are_relative(path):
             assert top in sys.stdlib_module_names, f"{_rel(path)} imports {module}"
 
 
+def _settings_group_definition(tree: ast.Module) -> int | None:
+    """``id`` of the string in ``GROUP = "log_timeline"`` (the settings group, not an import path)."""
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and [ast.unparse(target) for target in node.targets] == ["GROUP"]
+            and isinstance(node.value, ast.Constant)
+            and node.value.value == "log_timeline"
+        ):
+            return id(node.value)
+    return None
+
+
 @pytest.mark.parametrize("path", PACKAGE_FILES, ids=_rel)
 def test_the_package_name_is_never_hardcoded(path):
     tree = _tree(path)
-    docstrings = _docstrings(tree)
+    allowed = _docstrings(tree)
+    if _rel(path) == "log_timeline/core/config.py":
+        group = _settings_group_definition(tree)
+        assert group is not None, "core/config.py defines GROUP = 'log_timeline'"
+        allowed.add(group)  # the settings group is the package name by the suite's rule; keys derive from it
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in allowed:
             assert "log_timeline" not in node.value, f"{_rel(path)}:{node.lineno} hardcodes the package name"
 
 
@@ -121,7 +139,12 @@ def test_the_entry_point_has_the_required_shape():
     assert isinstance(second, ast.Expr) and isinstance(second.value, ast.Call) and second.value.func.id == "_r"
     (except_handler,) = handler.handlers
     assert isinstance(except_handler.type, ast.Name) and except_handler.type.id == "ImportError"
-    assert [type(node).__name__ for node in except_handler.body] == ["Pass"]
+    assert except_handler.name == "_exc"
+    # Only a missing binaryninja is tolerated; any other ImportError (a broken install) is raised.
+    (guard,) = except_handler.body
+    assert isinstance(guard, ast.If) and not guard.orelse
+    assert [type(node).__name__ for node in guard.body] == ["Raise"] and guard.body[0].exc is None
+    assert ast.unparse(guard.test) == "__package__ and (_exc.name or '').partition('.')[0] != 'binaryninja'"
 
 
 DANGEROUS_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint", "input", "print"}
@@ -144,7 +167,56 @@ DANGEROUS_MODULES = {
     "xmlrpc",
     "asyncio",
 }
-DANGEROUS_OS = {"system", "popen", "spawnl", "spawnv", "execv", "execl", "startfile", "fork", "kill"}
+DANGEROUS_OS = {
+    "system",
+    "popen",
+    "spawnl",
+    "spawnle",
+    "spawnlp",
+    "spawnlpe",
+    "spawnv",
+    "spawnve",
+    "spawnvp",
+    "spawnvpe",
+    "execl",
+    "execle",
+    "execlp",
+    "execlpe",
+    "execv",
+    "execve",
+    "execvp",
+    "execvpe",
+    "startfile",
+    "fork",
+    "kill",
+    "remove",
+    "unlink",
+    "rmdir",
+    "removedirs",
+}
+DELETION_HELPER = ("log_timeline/files.py", "_remove_own_temporary")
+"""The one function allowed to delete a file (only a temporary file its caller just created)."""
+DELETION_CALLERS = {
+    ("log_timeline/files.py", "_create_new"),
+    ("log_timeline/files.py", "write_chunks_atomic"),
+    ("log_timeline/files.py", "_copy_or_postpone"),
+}
+"""Every function that may call the deletion helper, each for a file it created itself (O_EXCL)."""
+
+
+def _calls_with_function(tree: ast.AST) -> list[tuple[ast.Call, str | None]]:
+    """Every call with the name of the innermost function around it (``None`` at module level)."""
+    found: list[tuple[ast.Call, str | None]] = []
+
+    def visit(node: ast.AST, function: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            if isinstance(child, ast.Call):
+                found.append((child, inner))
+            visit(child, inner)
+
+    visit(tree, None)
+    return found
 
 
 @pytest.mark.parametrize("path", PACKAGE_FILES, ids=_rel)
@@ -152,15 +224,38 @@ def test_no_dynamic_code_processes_network_or_printing(path):
     tree = _tree(path)
     for level, module, _ in _imports(tree):
         assert level or module.split(".")[0] not in DANGEROUS_MODULES, f"{_rel(path)} imports {module}"
+    for node, function in _calls_with_function(tree):
+        func = node.func
+        if isinstance(func, ast.Name):
+            assert func.id not in DANGEROUS_CALLS, f"{_rel(path)}:{node.lineno} calls {func.id}"
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os":
+            if (_rel(path), function) == DELETION_HELPER and func.attr == "remove":
+                continue  # the single, documented deletion (see DELETION_CALLERS)
+            assert func.attr not in DANGEROUS_OS, f"{_rel(path)}:{node.lineno} calls os.{func.attr}"
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Name):
-                assert func.id not in DANGEROUS_CALLS, f"{_rel(path)}:{node.lineno} calls {func.id}"
-            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os":
-                assert func.attr not in DANGEROUS_OS, f"{_rel(path)}:{node.lineno} calls os.{func.attr}"
         if isinstance(node, ast.ExceptHandler):
             assert node.type is not None, f"{_rel(path)}:{node.lineno} uses a bare except"
+
+
+def test_files_are_deleted_only_by_the_helper_for_own_temporary_files():
+    helper_calls = []
+    deletions = []
+    for path in PACKAGE_FILES:
+        for node, function in _calls_with_function(_tree(path)):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+            owner = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
+            if name == DELETION_HELPER[1]:
+                helper_calls.append((_rel(path), function))
+            if (owner, name) in {("os", "remove"), ("os", "unlink"), ("shutil", "rmtree"), ("shutil", "move")} or name in {
+                "unlink",
+                "rmdir",
+                "rmtree",
+            }:
+                deletions.append((_rel(path), function, f"{owner}.{name}"))
+    assert deletions == [(*DELETION_HELPER, "os.remove")]  # exactly one deletion, inside the helper
+    assert helper_calls and set(helper_calls) <= DELETION_CALLERS, sorted(set(helper_calls) - DELETION_CALLERS)
+    assert {function for _, function in helper_calls} == {function for _, function in DELETION_CALLERS}
 
 
 CLOCK_CALLS = {
@@ -194,11 +289,54 @@ CORE_MODULES = [
 ]
 
 
+FILE_IO_OS = {
+    "open",
+    "replace",
+    "rename",
+    "renames",
+    "makedirs",
+    "mkdir",
+    "stat",
+    "fstat",
+    "lstat",
+    "truncate",
+    "ftruncate",
+    "remove",
+    "unlink",
+    "rmdir",
+    "listdir",
+    "scandir",
+    "fsync",
+    "fdopen",
+}
+
+
+@pytest.mark.parametrize("path", CORE_FILES, ids=_rel)
+def test_core_does_no_file_io(path):
+    tree = _tree(path)
+    for level, module, _ in _imports(tree):
+        assert level or module.split(".")[0] not in {"shutil", "msvcrt", "fcntl", "tempfile", "pathlib"}, (
+            f"{_rel(path)} imports {module}"
+        )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                assert func.id != "open", f"{_rel(path)}:{node.lineno} opens a file"
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "os":
+                assert func.attr not in FILE_IO_OS, f"{_rel(path)}:{node.lineno} calls os.{func.attr}"
+            if isinstance(func, ast.Attribute) and func.attr in ("read_text", "read_bytes", "write_text", "write_bytes"):
+                raise AssertionError(f"{_rel(path)}:{node.lineno} calls {func.attr}")
+
+
 @pytest.mark.parametrize("name", CORE_MODULES)
 def test_core_has_no_module_level_mutable_state(name):
     module = importlib.import_module(name)
     for attribute, value in vars(module).items():
-        if attribute.startswith("__") or isinstance(value, (ModuleType, type)) or callable(value):
+        if attribute.startswith("__"):
+            continue
+        assert not hasattr(value, "cache_info"), f"{name}.{attribute} is a cache (module-level mutable state)"
+        if isinstance(value, (ModuleType, type)) or callable(value):
             continue
         assert not isinstance(value, (list, dict, set, bytearray)), f"{name}.{attribute} is mutable"
         if isinstance(value, tuple):

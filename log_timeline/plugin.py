@@ -1,8 +1,10 @@
 """Binary Ninja registration for Log Timeline: settings, capture and plugin commands.
 
-:func:`register` is idempotent: the first call registers the settings and commands,
-creates the :class:`Controller`, starts capturing and starts watching the settings;
-later calls return ``False`` without doing anything.  Every command and validity
+:func:`register` is idempotent: the first call registers the settings (and carries
+values stored under their keys of version 1.0.0 over, see
+:func:`~.bn_adapter.migrate_settings`) and commands, creates the :class:`Controller`,
+starts capturing and starts watching the settings; later calls return ``False``
+without doing anything.  Every command and validity
 callback is wrapped so an unexpected exception is logged instead of propagating
 into Binary Ninja, and the work behind reports, exports and imports runs in a
 cancellable background task that reports its progress.
@@ -23,9 +25,9 @@ from typing import Any, Callable, Iterable, Iterator
 import binaryninja as bn
 
 from . import bn_adapter as adapter
-from .core.config import GROUP, GROUP_TITLE, MEMORY_BUDGET_CHARS, PRECISION_DIGITS, SETTINGS, Config
+from .core.config import GROUP, GROUP_TITLE, LEGACY_GROUP, MEMORY_BUDGET_CHARS, PRECISION_DIGITS, SETTINGS, Config
 from .core.errors import FilterError, LimitError, ParseError, SinkError
-from .core.exporters import TextStyle, iter_csv, iter_json, iter_jsonl, iter_text
+from .core.exporters import TextStyle, iter_csv, iter_json, iter_jsonl, iter_text, render_newest
 from .core.filters import (
     AllOf,
     AnyFilter,
@@ -39,10 +41,11 @@ from .core.filters import (
     parse_time_bound,
 )
 from .core.formatter import MAX_UTC_OFFSET, UtcOffset, format_absolute, format_timestamp
-from .core.importers import MAX_ENTRIES, MAX_FILE_BYTES, MAX_TEXT_CHARS, ReadResult, detect_file_format, load_file
+from .core.importers import MAX_ENTRIES, MAX_FILE_BYTES, MAX_TEXT_CHARS, ReadResult
+from .core.logrecords import MAX_ROTATION_COUNT
 from .core.models import LEVELS, LogEntry, level_rank
 from .core.ringbuffer import RingBuffer
-from .core.sink import MAX_ROTATION_COUNT, FileSink, write_chunks_atomic
+from .files import FileSink, detect_file_format, load_file, write_chunks_atomic
 
 __all__ = ["COMMANDS", "Controller", "OpenedTimeline", "controller", "local_utc_offset", "register"]
 
@@ -54,6 +57,8 @@ MAX_OPEN_BYTES = MAX_FILE_BYTES
 MAX_KNOWN_SESSIONS = 256
 MAX_PAUSES = 20
 MAX_LISTED_SESSIONS = 10
+MAX_REPORT_CHARS = 16 * 1024 * 1024
+"""Most characters of entry text one report shows (the newest entries that fit)."""
 
 EXPORTS: dict[str, tuple[str, str, str]] = {
     "text": ("Text", "Text files (*.txt);;All files (*)", "txt"),
@@ -244,13 +249,25 @@ class Controller:
             return None
         return os.path.join(base, "log-timeline", "timeline.jsonl" if line_format == "jsonl" else "timeline.log")
 
+    def _sink_path(self, config: Config) -> str | None:
+        """The configured log file path; a relative one counts from the Binary Ninja user folder.
+
+        ``None`` when the path depends on the user folder and that is not known.
+        """
+        path = config.file_sink_path
+        if not path:
+            return self.default_sink_path(config.file_sink_format)
+        if os.path.isabs(path):
+            return path
+        base = adapter.user_directory()
+        return None if base is None else os.path.join(base, path)
+
     def log_file_path(self) -> str | None:
         """The log file this process writes (or would write) to."""
         sink = self.capture.sink
         if sink is not None:
             return sink.path
-        config = self.config
-        return config.file_sink_path or self.default_sink_path(config.file_sink_format)
+        return self._sink_path(self.config)
 
     def _configure_sink(self, config: Config) -> None:
         if not config.file_sink_enabled:
@@ -258,7 +275,7 @@ class Controller:
                 self.capture.detach_sink()
                 self._sink_key = None
             return
-        path = config.file_sink_path or self.default_sink_path(config.file_sink_format)
+        path = self._sink_path(config)
         utc = config.timestamp_format == "utc"
         text = config.file_sink_format == "text"
         key = (
@@ -589,9 +606,13 @@ class Controller:
 
         ``described`` is the filter to name in the header when ``active`` also holds
         the restriction to one view (``where`` then says which entries those are).
+        At most ``reportLimit`` entries and :data:`MAX_REPORT_CHARS` characters of
+        entry text are shown, so the report never grows past what the UI can take.
         """
         limit = self.config.report_limit
         shown = matching[-limit:]
+        pieces, cut = render_newest(shown, style, max_chars=MAX_REPORT_CHARS, progress=progress) if shown else ([], 0)
+        shown = shown[cut:]
         user = active if described is None else described
         noun = (adjective + " entries").strip()
         if user.is_empty and where is None:
@@ -602,13 +623,18 @@ class Controller:
             verb = "matches" if len(matching) == 1 else "match"
             source = f" from {where}" if where else ""
             lines = [f"{len(matching):,} of {total:,} {noun}{source} {verb} the filter: {user.describe(self._local_offset)}"]
-        if len(shown) < len(matching):
+        if cut:
+            lines.append(
+                f"Showing the newest {len(shown):,} (a report holds at most {MAX_REPORT_CHARS:,} characters); "
+                "export the timeline to see all."
+            )
+        elif len(shown) < len(matching):
             lines.append(f"Showing the newest {len(shown):,}; export the timeline or raise {GROUP}.reportLimit to see all.")
         lines.extend(status)
         for extra in (self._sessions_line(shown), self._level_note(active)):
             if extra:
                 lines.append(extra)
-        body = "".join(iter_text(shown, style, progress=progress)) if shown else "No entries.\n"
+        body = "".join(pieces) if shown else "No entries.\n"
         return "\n".join(lines) + "\n\n" + body
 
     def _live_filter(self, scope: _Scope) -> AnyFilter:
@@ -784,42 +810,41 @@ class Controller:
             return None
 
     def history_files(self) -> list[str]:
-        """The log file and its existing numbered backups, oldest first (one directory listing)."""
+        """The log file and its existing numbered backups, oldest first.
+
+        Every possible name is checked directly (no directory listing), so a path whose
+        case differs from the files on a case-insensitive volume still finds them.
+        """
         path = self.log_file_path()
         if path is None:
             return []
-        folder, base = os.path.split(path)
-        try:
-            names = set(os.listdir(folder))
-        except OSError:
-            return []
-        backups = [index for index in range(1, MAX_ROTATION_COUNT + 1) if f"{base}.{index}" in names]
-        files = [os.path.join(folder, f"{base}.{index}") for index in reversed(backups)]
-        if base in names:
-            files.append(path)
-        return [name for name in files if os.path.isfile(name)]
+        candidates = [f"{path}.{index}" for index in range(MAX_ROTATION_COUNT, 0, -1)] + [path]
+        return [name for name in candidates if os.path.isfile(name)]
 
     def has_history(self) -> bool:
-        return bool(self.history_files())
+        """Whether the log file or its newest backup exists (at most two checks: menus call this often)."""
+        path = self.log_file_path()
+        return path is not None and (os.path.isfile(path) or os.path.isfile(path + ".1"))
 
     def open_history(self) -> None:
         """Show the log file and its rotated backups as one timeline."""
         self.refresh_settings()
-        try:
-            self.capture.flush_sink()  # everything captured so far is in the files
-        except SinkError:
-            pass
-        files = self.history_files()
-        path = self.log_file_path()
-        if not files:
-            where = path or f"the path in {GROUP}.fileSink.path"
-            adapter.show_message(
-                TITLE, f"There is no log file yet ({where} does not exist). Turn on {GROUP}.fileSink.enabled to write one."
-            )
-            return
 
         def work(task: Any) -> None:
+            try:
+                self.capture.flush_sink()  # everything captured so far is in the files
+            except SinkError:
+                pass
+            files = self.history_files()
+            path = self.log_file_path()
+            if not files:
+                where = path or f"the path in {GROUP}.fileSink.path"
+                adapter.show_message(
+                    TITLE, f"There is no log file yet ({where} does not exist). Turn on {GROUP}.fileSink.enabled to write one."
+                )
+                return
             loaded: list[tuple[str, ReadResult]] = []
+            seen: set[tuple[int, int]] = set()  # files already read, in case a rotation renamed one meanwhile
             entries_left, chars_left = MAX_ENTRIES, MAX_TEXT_CHARS  # one budget for the whole history
             omitted = 0
             for number, name in enumerate(reversed(files), 1):  # newest first, so the limits keep the newest
@@ -828,15 +853,24 @@ class Controller:
                     break
                 progress = adapter.progress_reporter(task, f"Log Timeline: reading {os.path.basename(name)} ({number}/{len(files)})")
                 try:
-                    result = load_file(
-                        name,
-                        lenient=True,
-                        keep_newest=True,
-                        max_entries=entries_left,
-                        max_chars=chars_left,
-                        max_bytes=MAX_OPEN_BYTES,
-                        progress=progress,
-                    )
+                    with open(name, "rb") as handle:
+                        info = os.fstat(handle.fileno())
+                        identity = (info.st_dev, info.st_ino)
+                        if info.st_ino and identity in seen:
+                            continue  # the writer rotated a file already read to this name
+                        seen.add(identity)
+                        result = load_file(
+                            name,
+                            handle=handle,
+                            lenient=True,
+                            keep_newest=True,
+                            max_entries=entries_left,
+                            max_chars=chars_left,
+                            max_bytes=MAX_OPEN_BYTES,
+                            progress=progress,
+                        )
+                except FileNotFoundError:
+                    continue  # dropped by a rotation meanwhile
                 except (OSError, ParseError) as exc:
                     adapter.show_message(TITLE, f"Cannot read {name}: {exc}", error=True)
                     return
@@ -1138,6 +1172,7 @@ def register() -> bool:
     settings.register_group(GROUP, GROUP_TITLE)
     for spec in SETTINGS:
         settings.register_setting(spec.key, json.dumps(spec.schema()))
+    migrated = adapter.migrate_settings(SETTINGS)  # values under the keys of version 1.0.0 (group logTimeline)
     target = Controller()
     _CONTROLLER = target
     for kind, name, description, action, is_valid in COMMANDS:
@@ -1151,6 +1186,8 @@ def register() -> bool:
     adapter.register_view_listener(_guard(target.note_view))
     try:
         target.startup()
+        if migrated:
+            adapter.log_info(f"Settings carried over from {LEGACY_GROUP}.*: {', '.join(migrated)}")
         target.start_watching()
     except Exception:
         adapter.log_error("Log Timeline could not start:\n" + traceback.format_exc())

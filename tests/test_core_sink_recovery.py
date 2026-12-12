@@ -7,11 +7,11 @@ import os
 import pytest
 from timeline_helpers import make_entry
 
-from log_timeline.core import sink as sink_module
+from log_timeline import files as files_module
 from log_timeline.core.errors import Cancelled, SinkError
-from log_timeline.core.importers import from_jsonl, from_text, load_file
+from log_timeline.core.importers import from_jsonl, from_text
 from log_timeline.core.models import LogEntry
-from log_timeline.core.sink import MAX_TAIL_SCAN, FileSink, write_chunks_atomic
+from log_timeline.files import MAX_TAIL_SCAN, FileSink, load_file, write_chunks_atomic
 
 
 def read(path: object) -> bytes:
@@ -130,7 +130,7 @@ def test_text_that_does_not_look_like_a_torn_record_is_only_completed(tmp_path, 
 
 
 def test_a_torn_text_record_whose_start_is_beyond_the_scanned_tail_is_only_completed(tmp_path, monkeypatch):
-    monkeypatch.setattr(sink_module, "MAX_TAIL_SCAN", 32)
+    monkeypatch.setattr(files_module, "MAX_TAIL_SCAN", 32)
     path = tmp_path / "timeline.log"
     torn = b"1970-01-01T00:00:01.000Z INFO    #0 [a] start\n" + b"    continuation\n" * 4 + b"    tor"
     path.write_bytes(COMPLETE + torn)
@@ -144,7 +144,7 @@ def test_a_torn_text_record_whose_start_is_beyond_the_scanned_tail_is_only_compl
 
 
 def test_a_huge_torn_tail_without_any_line_break_is_completed(tmp_path, monkeypatch):
-    monkeypatch.setattr(sink_module, "MAX_TAIL_SCAN", 16)
+    monkeypatch.setattr(files_module, "MAX_TAIL_SCAN", 16)
     path = tmp_path / "timeline.jsonl"
     path.write_bytes(b"x" * 64)  # no line break within the scanned tail: keep it, end the line
     with FileSink(path, 4096, 1, line_format="jsonl") as sink:
@@ -220,7 +220,7 @@ def test_rotation_keeps_the_lock(tmp_path):
 
 
 def test_lock_helpers_tolerate_os_errors(tmp_path, monkeypatch):
-    handle = sink_module._try_lock(str(tmp_path / "x.lock"))
+    handle = files_module._try_lock(str(tmp_path / "x.lock"))
     assert handle is not None
 
     class Unclosable:
@@ -237,7 +237,7 @@ def test_lock_helpers_tolerate_os_errors(tmp_path, monkeypatch):
             self.real.close()  # type: ignore[attr-defined]
             raise OSError("cannot close")
 
-    sink_module._unlock(Unclosable(handle))  # type: ignore[arg-type]
+    files_module._unlock(Unclosable(handle))  # type: ignore[arg-type]
 
     class Broken:
         def fileno(self) -> int:
@@ -249,7 +249,7 @@ def test_lock_helpers_tolerate_os_errors(tmp_path, monkeypatch):
         def close(self) -> None:
             pass
 
-    sink_module._unlock(Broken())  # type: ignore[arg-type]
+    files_module._unlock(Broken())  # type: ignore[arg-type]
 
 
 def test_render_options(tmp_path):
@@ -306,7 +306,19 @@ def test_a_cancelled_or_failing_producer_leaves_nothing_behind(tmp_path):
 
 def test_write_chunks_atomic_tolerates_a_missing_temporary_file(tmp_path, monkeypatch):
     removed = []
-    monkeypatch.setattr(sink_module.os, "remove", lambda name: removed.append(name) or (_ for _ in ()).throw(OSError("gone")))
+    monkeypatch.setattr(files_module.os, "remove", lambda name: removed.append(name) or (_ for _ in ()).throw(OSError("gone")))
     with pytest.raises(SinkError):
         write_chunks_atomic(tmp_path / "missing" / "x.txt", ["x"])
-    assert removed
+    assert removed == []  # no temporary file was created, so nothing is removed
+    real_replace = os.replace
+
+    def failing_replace(source: str, target: str) -> None:
+        raise OSError(5, "I/O error", source)
+
+    monkeypatch.setattr(files_module.os, "replace", failing_replace)
+    with pytest.raises(SinkError, match="I/O error"):
+        write_chunks_atomic(tmp_path / "x.txt", ["x"])
+    monkeypatch.setattr(files_module.os, "replace", real_replace)
+    (created,) = removed  # the temporary file this call created, and only that one
+    assert created.startswith(str(tmp_path / "x.txt") + ".") and created.endswith(".tmp")
+    assert os.path.exists(created)  # the (patched) removal failed: the error is ignored, not raised

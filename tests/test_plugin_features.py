@@ -12,8 +12,8 @@ import binaryninja as bn
 import pytest
 
 from log_timeline import bn_adapter as adapter
+from log_timeline import files as files_module
 from log_timeline import plugin
-from log_timeline.core import sink as sink_module
 from log_timeline.core.config import GROUP, GROUP_TITLE, SETTINGS
 from log_timeline.core.exporters import to_csv, to_json, to_jsonl, to_text
 from log_timeline.core.filters import LogFilter
@@ -178,7 +178,7 @@ def test_clear_without_a_ui_needs_no_confirmation(controller):
 def test_level_note_when_the_filter_wants_uncaptured_levels(controller):
     controller.filter = LogFilter("debug,error")
     controller.show_timeline()
-    assert "Note: DEBUG messages are not captured (logTimeline.minimumLevel is info)." in header(last_report())
+    assert "Note: DEBUG messages are not captured (log_timeline.minimumLevel is info)." in header(last_report())
     controller.filter = LogFilter("error")
     controller.show_timeline()
     assert not any(text.startswith("Note:") for text in header(last_report()))
@@ -249,7 +249,7 @@ def test_changed_settings_are_announced_but_not_at_load(make_controller):
     set_setting("showThreads", True)
     controller.refresh_settings()
     assert bn.log.find("info", "Settings applied") == [
-        'Settings applied: logTimeline.minimumLevel = "WARNING", logTimeline.showThreads = true'
+        'Settings applied: log_timeline.minimumLevel = "WARNING", log_timeline.showThreads = true'
     ]
     controller.refresh_settings()
     assert len(bn.log.find("info", "Settings applied")) == 1
@@ -268,7 +268,7 @@ def test_settings_are_applied_only_once_they_settle(make_controller):
     controller.poll_settings()
     assert controller.buffer.max_size == 1000
     assert [entry.message for entry in controller.buffer.entries()].count("keep") == 3  # nothing was evicted
-    assert bn.log.find("info", "Settings applied: logTimeline.capacity = 1000")
+    assert bn.log.find("info", "Settings applied: log_timeline.capacity = 1000")
     controller.poll_settings()  # nothing changed since: nothing to do
     assert len(bn.log.find("info", "Settings applied")) == 1
 
@@ -812,7 +812,7 @@ def test_history_without_any_file(controller, tmp_path):
     bn.set_user_directory(None)
     assert controller.history_files() == []
     controller.open_history()
-    assert "the path in logTimeline.fileSink.path" in bn.message_boxes[-1]["text"]
+    assert "the path in log_timeline.fileSink.path" in bn.message_boxes[-1]["text"]
 
 
 def test_history_read_errors_are_shown(make_controller, tmp_path, monkeypatch):
@@ -974,19 +974,92 @@ def test_a_rotation_blocked_by_a_reader_keeps_the_log_file_running(make_controll
             raise exc
         real(source, target)
 
-    monkeypatch.setattr(sink_module.os, "replace", held)
+    monkeypatch.setattr(files_module.os, "replace", held)
     for index in range(12):
         bn.log_info(f"message {index:02d} " + "x" * 60)
     assert controller.capture.flush_sink()
     assert not controller.sink_stopped() and controller.capture.sink is not None
     assert "rotation postponed because t.log is in use" in controller.status_lines()[-1]
-    monkeypatch.setattr(sink_module.os, "replace", real)
+    monkeypatch.setattr(files_module.os, "replace", real)
     for index in range(12, 40):
         bn.log_info(f"message {index:02d} " + "x" * 60)
     assert controller.capture.flush_sink() and controller.capture.sink.rotations > 0
     controller.open_history()
     shown = [text[:10] for text in messages(last_report()) if text.startswith("message")]
     assert shown == sorted(shown) and shown[-1] == "message 39"
+
+
+def test_a_report_holds_a_bounded_number_of_characters(controller, monkeypatch):
+    monkeypatch.setattr(plugin, "MAX_REPORT_CHARS", 1 << 20)
+    for index in range(200):
+        bn.log_info(f"{index:03d}" + "x" * 65_533)
+    controller.show_timeline()
+    report = last_report()
+    lines = header(report)
+    shown = messages(report)
+    assert 0 < len(shown) < 200
+    assert [text[:3] for text in shown] == [f"{index:03d}" for index in range(200 - len(shown), 200)]  # the newest
+    assert f"Showing the newest {len(shown):,} (a report holds at most 1,048,576 characters); export the timeline to see all." in lines
+    assert len(report["contents"].split("\n\n", 1)[1]) <= 1 << 20
+
+
+def test_a_relative_log_file_path_is_in_the_user_folder(make_controller):
+    controller = make_controller(**{"fileSink.enabled": True, "fileSink.path": "sub/t.log"})
+    user = bn.user_directory()
+    assert user is not None
+    expected = os.path.abspath(os.path.join(user, "sub", "t.log"))
+    sink = controller.capture.sink
+    assert sink is not None and sink.path == expected
+    assert controller.log_file_path() == expected
+    set_setting("fileSink.enabled", False)
+    controller.refresh_settings()
+    assert controller.capture.sink is None
+    assert os.path.abspath(controller.log_file_path()) == expected  # also while no file is written
+    bn.set_user_directory(None)
+    assert controller.log_file_path() is None  # relative to nothing: unknown
+
+
+def _case_insensitive(folder: Any) -> bool:
+    probe = folder / "case-probe"
+    probe.write_bytes(b"")
+    try:
+        return (folder / "CASE-PROBE").exists()
+    finally:
+        probe.unlink()
+
+
+def test_history_finds_files_whose_name_differs_in_case(make_controller, tmp_path):
+    if not _case_insensitive(tmp_path):
+        pytest.skip("the file system is case-sensitive")
+    (tmp_path / "timeline.log").write_text("1970-01-01T00:00:01.000Z INFO    #0 [a] new\n", encoding="utf-8")
+    (tmp_path / "timeline.log.1").write_text("1970-01-01T00:00:00.000Z INFO    #0 [a] old\n", encoding="utf-8")
+    controller = make_controller(**{"fileSink.path": str(tmp_path / "Timeline.log")})
+    files = controller.history_files()
+    assert [os.path.basename(name).lower() for name in files] == ["timeline.log.1", "timeline.log"]
+    assert controller.has_history()
+    controller.open_history()
+    assert messages(last_report()) == ["old", "new"]
+
+
+def test_a_rotation_during_the_history_read_shows_no_entry_twice(make_controller, tmp_path, monkeypatch):
+    path = write_history(tmp_path, 2, 2, 2)
+    controller = make_controller(**{"fileSink.path": str(path), "fileSink.format": "jsonl"})
+    opened: list[str] = []
+
+    def opening(name: str, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        opened.append(os.path.basename(name))
+        if len(opened) == 2:  # the newest file was read and closed: now the writer rotates
+            with files_module.FileSink(path, files_module.MIN_MAX_SIZE, 5, line_format="jsonl") as sink:
+                sink.write(LogEntry(1000.0, "info", "", "r" * 2000))  # too large to fit: rotates first
+            assert (tmp_path / "timeline.jsonl.3").exists()
+        return open(name, mode, *args, **kwargs)
+
+    monkeypatch.setattr(plugin, "open", opening, raising=False)
+    controller.open_history()
+    shown = messages(last_report())
+    assert len(shown) == len(set(shown))  # the newest file, now named .1, is not read again
+    assert shown.count("f0e0") == 1 and shown.count("f0e1") == 1
+    assert opened[:2] == ["timeline.jsonl", "timeline.jsonl.1"]
 
 
 def test_nothing_to_export_for_one_entry_is_worded_for_one(controller, tmp_path):

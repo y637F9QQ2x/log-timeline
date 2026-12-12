@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import random
 import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from log_timeline.core import models
 from log_timeline.core.models import (
     LEVELS,
     MAX_LOGGER_CHARS,
@@ -27,6 +29,7 @@ from log_timeline.core.models import (
     levels_at_or_above,
     normalize_level,
     short_repr,
+    truncate_message,
 )
 
 
@@ -265,3 +268,69 @@ def test_clean_helpers():
 
 def test_entry_weight():
     assert entry_weight(LogEntry(0, "info", "ab", "cde", "f")) == 6
+
+
+def test_truncate_message():
+    keep = MAX_MESSAGE_CHARS - 64
+    assert truncate_message("x" * (keep + 10), 100_000) == "x" * keep + f" [truncated: {100_000 - keep} more characters]"
+
+
+# The implementation before values were cut first, kept to prove the results did not change.
+
+
+def old_clean_label(value: str, limit: int) -> str:
+    text = models._SURROGATES.sub("�", value)
+    return models._LABEL_CONTROLS.sub(" ", text)[:limit]
+
+
+def old_clean_message(value: str) -> str:
+    text = models._SURROGATES.sub("�", value)
+    if len(text) > MAX_MESSAGE_CHARS:
+        keep = MAX_MESSAGE_CHARS - 64
+        text = text[:keep] + f" [truncated: {len(text) - keep} more characters]"
+    return text
+
+
+TRICKY_CHARS = ["a", "\ud800", "\udfff", "\ud83d", "\x00", "\n", "\x85", " ", " ", "é", "😀", " "]
+
+
+def test_cutting_first_gives_exactly_the_old_results():
+    rng = random.Random(42)
+    keep = MAX_MESSAGE_CHARS - 64
+    for _ in range(400):
+        limit = rng.choice([1, 5, MAX_SESSION_CHARS, MAX_LOGGER_CHARS])
+        size = max(0, limit + rng.randrange(-3, 4))
+        label = "".join(rng.choice(TRICKY_CHARS) for _ in range(size))
+        assert clean_label(label, limit) == old_clean_label(label, limit), repr(label)
+        cut = rng.choice([keep, MAX_MESSAGE_CHARS])
+        length = cut + rng.randrange(-3, 4)
+        around = "".join(rng.choice(TRICKY_CHARS) for _ in range(10))  # surrogates and controls at the cut
+        message = "m" * (cut - 5) + around + "z" * max(0, length - cut - 5)
+        message = message[:length]
+        assert clean_message(message) == old_clean_message(message), (len(message), repr(around))
+
+
+class Spy:
+    """Wraps a compiled pattern and records the length of every string it is given."""
+
+    def __init__(self, pattern: re.Pattern[str], seen: list[int]) -> None:
+        self.pattern = pattern
+        self.seen = seen
+
+    def search(self, text: str) -> re.Match[str] | None:
+        self.seen.append(len(text))
+        return self.pattern.search(text)
+
+    def sub(self, replacement: str, text: str) -> str:
+        self.seen.append(len(text))
+        return self.pattern.sub(replacement, text)
+
+
+def test_a_huge_value_is_never_scanned_as_a_whole(monkeypatch):
+    seen: list[int] = []
+    monkeypatch.setattr(models, "_SURROGATES", Spy(models._SURROGATES, seen))
+    monkeypatch.setattr(models, "_LABEL_CONTROLS", Spy(models._LABEL_CONTROLS, seen))
+    huge = "x" * 50_000_000
+    entry = LogEntry(0, "info", huge, huge, huge, stack_trace=huge)
+    assert len(entry.message) <= MAX_MESSAGE_CHARS and entry.logger == "x" * MAX_LOGGER_CHARS
+    assert seen and max(seen) <= MAX_MESSAGE_CHARS

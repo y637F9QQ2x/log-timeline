@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -72,7 +73,7 @@ def test_types(manifest):
 def test_version(manifest):
     version = manifest["version"]
     assert VERSION_RE.fullmatch(version)
-    assert version == "1.0.0" == __version__
+    assert version == "1.0.1" == __version__
 
 
 def test_name(manifest):
@@ -92,6 +93,12 @@ def test_descriptions(manifest):
     assert isinstance(long, str) and 200 <= len(long) <= 2000 and long.strip() == long
     for command in ("Show Timeline", "Set Filter...", "Open Saved Timeline...", "Open Log File History"):
         assert command in long, command  # the Extension Manager shows it: name the main commands
+    assert "minimum level" in long  # messages below it are not recorded: never claim "every message"
+    assert "\n## Features\n" in long and "\n## Usage\n" in long  # shown instead of the README
+    assert "Plugins > Log Timeline" in long and "Settings > Log Timeline" in long
+    assert "](" not in long  # no links: a relative one (such as LICENSE) would break in the Extension Manager
+    for _, name, _, _, _ in plugin.COMMANDS:
+        assert name.split("\\")[0] in long, name  # every command (or its submenu) is named
 
 
 def test_platforms_and_install_instructions(manifest):
@@ -99,6 +106,7 @@ def test_platforms_and_install_instructions(manifest):
     instructions = manifest["installinstructions"]
     assert sorted(instructions) == PLATFORMS
     assert all(isinstance(text, str) and text.strip() for text in instructions.values())
+    assert all(text == "Install via the Extension Manager (Plugins > Manage Extensions)." for text in instructions.values())
 
 
 def test_license_matches_the_license_file(manifest):
@@ -124,14 +132,27 @@ def test_manifest_file_encoding():
     json.loads(raw)
 
 
+def test_manifest_bytes_are_lf_two_space_json():
+    with open(os.path.join(ROOT, "plugin.json"), "rb") as handle:
+        raw = handle.read()
+    assert b"\r" not in raw and not raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8")
+    assert text == json.dumps(json.loads(text), indent=2, ensure_ascii=False) + "\n"
+
+
 def test_repository_layout():
-    for name in ("plugin.json", "LICENSE", "README.md", "__init__.py", ".gitignore", "pyproject.toml"):
+    for name in ("plugin.json", "LICENSE", "README.md", "__init__.py", ".gitignore", ".gitattributes", "pyproject.toml"):
         assert os.path.isfile(os.path.join(ROOT, name)), name
-    for name in ("__init__.py", "plugin.py", "bn_adapter.py", "core/__init__.py"):
+    for name in ("__init__.py", "plugin.py", "bn_adapter.py", "files.py", "core/__init__.py"):
         assert os.path.isfile(os.path.join(ROOT, "log_timeline", name)), name
-    for name in ("ringbuffer.py", "filters.py", "formatter.py", "exporters.py", "sink.py"):
+    for name in ("ringbuffer.py", "filters.py", "formatter.py", "exporters.py", "logrecords.py"):
         assert os.path.isfile(os.path.join(ROOT, "log_timeline", "core", name)), name
+    assert not os.path.exists(os.path.join(ROOT, "log_timeline", "core", "sink.py"))  # the file I/O left the core
     assert os.path.isfile(os.path.join(ROOT, "tests", "fake_binaryninja", "binaryninja", "__init__.py"))
+
+
+def test_gitattributes_forces_lf():
+    assert _read(".gitattributes").split("\n")[0] == "* text=auto eol=lf"
 
 
 def test_gitignore_entries():
@@ -144,6 +165,27 @@ def test_pytest_configuration():
     assert "[tool.pytest.ini_options]" in text
     assert 'testpaths = ["tests"]' in text
     assert 'addopts = "--import-mode=importlib -q"' in text
+    assert "fail_under = 90" in text
+    assert '"log_timeline/files.py"' in text  # the file I/O outside the core is held to the same bar
+
+
+def test_ci_runs_the_full_matrix_and_release_uses_the_vector35_action():
+    ci = _read(os.path.join(".github", "workflows", "ci.yml"))
+    for needle in (
+        "ubuntu-latest",
+        "windows-latest",
+        "macos-latest",
+        '"3.10"',
+        '"3.11"',
+        '"3.12"',
+        '"3.13"',
+        "fail-fast: false",
+        "coverage run",
+        "coverage report",
+    ):
+        assert needle in ci, needle
+    release = _read(os.path.join(".github", "workflows", "release.yml"))
+    assert "Vector35/plugin_actions@v1" in release and "workflow_dispatch" in release
 
 
 def menu_path(name: str) -> str:
@@ -154,7 +196,7 @@ def menu_path(name: str) -> str:
 def test_readme_documents_every_command_and_setting():
     readme = _read("README.md")
     for _, name, _, _, _ in plugin.COMMANDS:
-        assert f"`{menu_path(name)}`" in readme, name
+        assert f"`Plugins > Log Timeline > {menu_path(name)}`" in readme, name  # the full menu path
     assert "Export\\" not in readme  # never the internal registration path
     documented = set(
         re.findall(
@@ -163,11 +205,110 @@ def test_readme_documents_every_command_and_setting():
             re.MULTILINE,
         )
     )
-    assert documented == {menu_path(name) for _, name, _, _, _ in plugin.COMMANDS}  # nothing undocumented, nothing invented
+    # nothing undocumented, nothing invented
+    assert documented == {f"Plugins > Log Timeline > {menu_path(name)}" for _, name, _, _, _ in plugin.COMMANDS}
     for spec in SETTINGS:
         assert f"`{spec.key}`" in readme, spec.key
-    keys = set(re.findall(r"`(logTimeline\.[A-Za-z.]+)`", readme))
+    keys = set(re.findall(r"`(log_timeline\.[A-Za-z.]+)`", readme))
     assert keys == {spec.key for spec in SETTINGS}
+    settings_section = readme.split("\n## Settings\n", 1)[1].split("\n## ", 1)[0]
+    for spec in SETTINGS:
+        assert f"| `{spec.key}` | {spec.title} |" in settings_section, spec.key  # the title the Settings view shows
+
+
+def test_readme_has_the_required_sections():
+    readme = _read("README.md")
+    for heading in ("## Installation", "## Commands", "## Settings", "## Limitations", "## Prior art", "## Development"):
+        assert f"\n{heading}\n" in readme, heading
+    prior_art = readme.split("## Prior art", 1)[1].split("\n## ", 1)[0]
+    assert "log_to_file" in prior_art and "Log pane" in prior_art  # what Binary Ninja itself already offers
+    development = readme.split("## Development", 1)[1].split("\n## ", 1)[0]
+    assert "| `BN_API_PATH` |" in development  # the opt-in environment variables are listed in a table
+
+
+def _section(readme: str, heading: str) -> str:
+    return readme.split(f"\n{heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_prior_art_credits_each_related_project_humbly():
+    prior_art = _section(_read("README.md"), "## Prior art")
+    flat = " ".join(prior_art.split())
+    for credited in (
+        "Vector 35",
+        "binaryninja-api",
+        "MIT License",
+        "lnav",
+        "Timothy Stack",
+        "BSD 2-Clause License",
+        "logrotate",
+        "GPL-2.0",
+        "RotatingFileHandler",
+        "Python Software Foundation License",
+        "RFC 4180",
+        "RFC 8259",
+        "JSON Lines",
+        "RFC 3339",
+        "OWASP",
+    ):
+        assert credited in flat, credited
+    assert "No code from these projects is used; this implementation follows the public" in flat
+    assert "not affiliated with or endorsed by Vector 35" in flat
+    # No claims of superiority and nothing said against another tool.
+    lowered = flat.lower()
+    for claim in ("the first", "the only", "best", "better", "faster", "superior", "unlike", "outperform"):
+        assert not re.search(rf"\b{claim}\b", lowered), claim
+
+
+def test_license_section_names_the_third_party_files():
+    readme = _read("README.md")
+    license_section = " ".join(_section(readme, "## License").split())
+    assert license_section.startswith("MIT, see [LICENSE](LICENSE).")
+    assert "Kazuma Matsumoto" not in readme  # formal metadata only (LICENSE, plugin.json)
+    assert "`.github/workflows/release.yml` is an unmodified copy" in license_section
+    assert "sample_plugin" in license_section and "MIT License" in license_section
+    assert "`tests/fake_binaryninja`" in license_section and "binaryninja-api" in license_section
+
+
+RELEASE_WORKFLOW_SHA256 = "68f366e96aee8bb3f79545ea9ba25f37acab6c57f3dea10bbe68af89acd4b53e"
+"""SHA-256 of Vector 35's sample_plugin ``.github/workflows/release.yml`` (LF line endings)."""
+
+
+def test_the_shipped_copy_of_the_release_workflow_is_unmodified():
+    """The third-party notice says "unmodified": hold the file to it."""
+    raw = _read(os.path.join(".github", "workflows", "release.yml")).replace("\r\n", "\n").encode("utf-8")
+    assert hashlib.sha256(raw).hexdigest() == RELEASE_WORKFLOW_SHA256
+
+
+PERSONAL_PATH = re.compile(r"(?i)\b[a-z]:[\\/]+(users|tools)\b|/home/[a-z]|/Users/[A-Za-z]|appdata[\\/]")
+"""A user's or this machine's own folders: no shipped file may name one."""
+
+
+def test_no_shipped_file_contains_a_personal_or_machine_path():
+    checked = 0
+    for directory, subdirectories, files in os.walk(ROOT):
+        subdirectories[:] = [
+            name for name in subdirectories if name not in {".git", "__pycache__", ".pytest_cache", "htmlcov"}
+        ]
+        for name in files:
+            if name.startswith(".coverage") or name.endswith(".pyc"):
+                continue  # generated by the test tools, never shipped
+            path = os.path.join(directory, name)
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            checked += 1
+            assert not PERSONAL_PATH.search(text), os.path.relpath(path, ROOT)
+    assert checked > 40
+
+
+ATTRIBUTION_PHRASES = ("co-authored" + "-by", "generated " + "with " + "cla" + "ude", "anthro" + "pic", "cla" + "ude", "chat" + "gpt")
+"""Spelled in pieces so that this file does not contain them itself."""
+
+
+def test_no_ai_wording_in_the_shipped_text():
+    for name in ("README.md", "plugin.json", "pyproject.toml"):
+        lowered = _read(name).lower()
+        for phrase in ATTRIBUTION_PHRASES:
+            assert phrase not in lowered, f"{name} mentions {phrase!r}"
 
 
 def test_readme_images_use_absolute_urls():

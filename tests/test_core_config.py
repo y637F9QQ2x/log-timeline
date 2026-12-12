@@ -7,10 +7,10 @@ import json
 
 import pytest
 
-from log_timeline.core.config import GROUP, SETTINGS, TIMESTAMP_FORMATS, Config, SettingSpec
+from log_timeline.core.config import GROUP, LEGACY_GROUP, SETTINGS, TIMESTAMP_FORMATS, Config, SettingSpec
 from log_timeline.core.models import LEVELS
 from log_timeline.core.ringbuffer import MAX_CAPACITY
-from log_timeline.core.sink import LINE_FORMATS
+from log_timeline.core.logrecords import LINE_FORMATS
 
 SPECS = {spec.attribute: spec for spec in SETTINGS}
 
@@ -138,3 +138,68 @@ def test_spec_without_bounds_or_canonical_form():
     choice = SettingSpec(key="g.c", attribute="c", kind="string", default="a", title="C", description="C.", choices=("a", "b"))
     assert choice.coerce("B") == ("b", None)
     assert choice.default_value == "a"
+    assert spec.aliases == () and "aliases" not in spec.schema()
+
+
+# ------------------------------------------------------- settings of 1.0.0
+
+
+def test_the_settings_group_is_the_package_name():
+    assert GROUP == "log_timeline" and LEGACY_GROUP == "logTimeline"
+    assert all(spec.key.startswith(GROUP + ".") for spec in SETTINGS)
+
+
+def test_every_setting_aliases_its_key_of_version_1_0_0():
+    for spec in SETTINGS:
+        name = spec.key[len(GROUP) + 1 :]
+        assert spec.aliases == (f"{LEGACY_GROUP}.{name}",), spec.key
+        assert spec.schema()["aliases"] == [f"{LEGACY_GROUP}.{name}"]
+    # The keys 1.0.0 registered, so that every value a user saved is carried over.
+    assert {alias for spec in SETTINGS for alias in spec.aliases} == {
+        "logTimeline.captureOnStartup",
+        "logTimeline.capacity",
+        "logTimeline.minimumLevel",
+        "logTimeline.includeStackTraces",
+        "logTimeline.timestampFormat",
+        "logTimeline.timestampPrecision",
+        "logTimeline.showThreads",
+        "logTimeline.reportLimit",
+        "logTimeline.fileSink.enabled",
+        "logTimeline.fileSink.path",
+        "logTimeline.fileSink.format",
+        "logTimeline.fileSink.maxBytes",
+        "logTimeline.fileSink.rotationCount",
+    }
+
+
+@pytest.mark.parametrize(
+    "key, raw, stored",
+    [
+        ("capacity", 500, 500),
+        ("capacity", 250.0, 250),
+        ("capacity", 5, 100),  # clamped, as reading it does
+        ("capacity", 10**9, MAX_CAPACITY),
+        ("capacity", 250.5, None),  # not a whole number: the default applies, as before
+        ("capacity", float("inf"), None),
+        ("capacity", "500", None),
+        ("capacity", True, None),
+        ("captureOnStartup", False, False),
+        ("captureOnStartup", 1, None),
+        ("minimumLevel", " Warning ", "warning"),  # spelled as the schema's enum
+        ("minimumLevel", "verbose", None),
+        ("timestampFormat", "UTC", "utc"),
+        ("fileSink.path", "  /var/log/t.log  ", "/var/log/t.log"),
+        ("fileSink.path", "a\x00b", None),
+        ("fileSink.path", None, None),
+    ],
+)
+def test_values_of_old_keys_are_stored_with_the_same_meaning(key, raw, stored):
+    spec = next(spec for spec in SETTINGS if spec.key == f"{GROUP}.{key}")
+    assert spec.storable(raw) == stored
+    if stored is not None:
+        if spec.choices is not None:
+            assert stored in spec.choices
+        # Reading the stored value gives the configuration the old value gave.
+        assert getattr(Config.from_values({spec.key: stored}), spec.attribute) == getattr(
+            Config.from_values({spec.key: raw}), spec.attribute
+        )

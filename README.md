@@ -11,6 +11,12 @@ timeline report. You can filter the timeline by level, logger, message, session,
 and time range, export it, open saved timelines and log files again, and optionally
 mirror every entry to a size-capped, rotating log file.
 
+## Installation
+
+Install Log Timeline from the Extension Manager (**Plugins > Manage Extensions**), or
+clone this repository into the Binary Ninja user plugins folder (**Plugins > Open
+Plugin Folder...**) and restart Binary Ninja. Capture starts when the plugin loads.
+
 ## Commands
 
 All commands are in the **Plugins > Log Timeline** menu (and the command palette).
@@ -18,25 +24,25 @@ Commands marked *view* need an open binary.
 
 | Command | What it does |
 | --- | --- |
-| `Show Timeline` | Shows the captured entries that match the filter as a plain-text report. |
-| `Show Timeline for Current View` | *view* The same, limited to the current view's log session plus global messages (session `0`). |
-| `Show New Entries` | Shows only the entries captured since the last timeline report (enabled when there are some). |
-| `Set Filter...` | Opens a form for the filter (see below), then shows the last report again with the new filter. |
-| `Clear Filter` | Removes the filter and shows the last report again. Enabled only while a filter is set. |
-| `Pause Capture` | Unregisters the log listener. Enabled only while capturing. |
-| `Resume Capture` | Registers the log listener again (and retries a stopped log file). Enabled only while paused. |
-| `Clear Captured Entries...` | Empties the in-memory timeline after asking for confirmation. Enabled only when there are entries. |
-| `Restart Log File` | Writes the log file again after an error stopped it. Enabled only while it is stopped. |
-| `Export > Text...` | Saves the filtered timeline as text (the report format, with a short header). |
-| `Export > CSV...` | Saves the filtered timeline as CSV. |
-| `Export > JSON...` | Saves the filtered timeline as a JSON document. |
-| `Export > JSON Lines...` | Saves the filtered timeline as JSON Lines. |
-| `Export for Current View > Text...` | *view* Saves the current view's filtered entries (plus global ones) as text. |
-| `Export for Current View > CSV...` | *view* The same as CSV. |
-| `Export for Current View > JSON...` | *view* The same as a JSON document. |
-| `Export for Current View > JSON Lines...` | *view* The same as JSON Lines. |
-| `Open Saved Timeline...` | Shows a timeline saved as JSON, JSON Lines, CSV or text, or a log file, with the filter applied. |
-| `Open Log File History` | Shows the log file and its rotated backups as one chronological timeline. |
+| `Plugins > Log Timeline > Show Timeline` | Shows the captured entries that match the filter as a plain-text report. |
+| `Plugins > Log Timeline > Show Timeline for Current View` | *view* The same, limited to the current view's log session plus global messages (session `0`). |
+| `Plugins > Log Timeline > Show New Entries` | Shows only the entries captured since the last timeline report (enabled when there are some). |
+| `Plugins > Log Timeline > Set Filter...` | Opens a form for the filter (see below), then shows the last report again with the new filter. |
+| `Plugins > Log Timeline > Clear Filter` | Removes the filter and shows the last report again. Enabled only while a filter is set. |
+| `Plugins > Log Timeline > Pause Capture` | Unregisters the log listener. Enabled only while capturing. |
+| `Plugins > Log Timeline > Resume Capture` | Registers the log listener again (and retries a stopped log file). Enabled only while paused. |
+| `Plugins > Log Timeline > Clear Captured Entries...` | Empties the in-memory timeline after asking for confirmation. Enabled only when there are entries. |
+| `Plugins > Log Timeline > Restart Log File` | Writes the log file again after an error stopped it. Enabled only while it is stopped. |
+| `Plugins > Log Timeline > Export > Text...` | Saves the filtered timeline as text (the report format, with a short header). |
+| `Plugins > Log Timeline > Export > CSV...` | Saves the filtered timeline as CSV. |
+| `Plugins > Log Timeline > Export > JSON...` | Saves the filtered timeline as a JSON document. |
+| `Plugins > Log Timeline > Export > JSON Lines...` | Saves the filtered timeline as JSON Lines. |
+| `Plugins > Log Timeline > Export for Current View > Text...` | *view* Saves the current view's filtered entries (plus global ones) as text. |
+| `Plugins > Log Timeline > Export for Current View > CSV...` | *view* The same as CSV. |
+| `Plugins > Log Timeline > Export for Current View > JSON...` | *view* The same as a JSON document. |
+| `Plugins > Log Timeline > Export for Current View > JSON Lines...` | *view* The same as JSON Lines. |
+| `Plugins > Log Timeline > Open Saved Timeline...` | Shows a timeline saved as JSON, JSON Lines, CSV or text, or a log file, with the filter applied. |
+| `Plugins > Log Timeline > Open Log File History` | Shows the log file and its rotated backups as one chronological timeline. |
 
 Reports, exports and opened files are prepared in a background task that shows its
 progress in the status bar; the task's Cancel button stops it (an export that is
@@ -62,7 +68,7 @@ stack trace:
 ```
 
 The fields are: timestamp, level, `#` log session, optionally `T` and the thread id
-(`logTimeline.showThreads`), `[logger]` (`-` when empty) and the message. Control and
+(`log_timeline.showThreads`), `[logger]` (`-` when empty) and the message. Control and
 invisible formatting characters in log text (C0/C1 controls, zero-width and
 bidirectional formatting characters, the soft hyphen, tag characters, Unicode line
 separators) are shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN` escapes, so text taken from an
@@ -106,7 +112,7 @@ to exports and to opened timelines.
 
 ## Timestamps
 
-`logTimeline.timestampFormat` selects how reports and text exports show time:
+`log_timeline.timestampFormat` selects how reports and text exports show time:
 
 - `local`: local time with its UTC offset, `2026-11-29T18:21:03.123+01:00` (default)
 - `utc`: `2026-11-29T17:21:03.123Z`
@@ -115,7 +121,7 @@ to exports and to opened timelines.
   of captured entries are measured on a monotonic clock, so a change of the system
   clock cannot make them jump.
 
-`logTimeline.timestampPrecision` selects milliseconds (default) or microseconds for
+`log_timeline.timestampPrecision` selects milliseconds (default) or microseconds for
 reports and text exports; a text log file always has microseconds. Times are rounded to
 the microsecond and then truncated to the precision. Every captured
 entry also gets a sequence number (1, 2, ...) in capture order, which is saved in CSV,
@@ -127,24 +133,33 @@ Changed settings take effect a few seconds after they stop changing (so a number
 is still being typed is never applied half-way), or at once when a Log Timeline command
 runs; the Log pane then shows `Settings applied: ...`.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `logTimeline.captureOnStartup` | `true` | Start capturing when the plugin loads. |
-| `logTimeline.capacity` | `10000` | Most entries kept in memory (100 to 1,000,000); the oldest are evicted first. |
-| `logTimeline.minimumLevel` | `info` | Messages below this level are not captured. |
-| `logTimeline.includeStackTraces` | `true` | Show stack traces in reports, text exports and a text log file. They are always captured and kept in CSV, JSON and JSON Lines exports. |
-| `logTimeline.timestampFormat` | `local` | `local`, `utc` or `relative` (see above). |
-| `logTimeline.timestampPrecision` | `milliseconds` | `milliseconds` or `microseconds` in reports and text exports. |
-| `logTimeline.showThreads` | `false` | Show the thread id (`T1234`) in reports, text exports and a text log file. It is always captured and exported. |
-| `logTimeline.reportLimit` | `10000` | Most entries shown in one report (the newest matching ones). Exports are not limited. |
-| `logTimeline.fileSink.enabled` | `false` | Also append every captured entry to a log file. |
-| `logTimeline.fileSink.path` | empty | Log file path. Empty: `log-timeline/timeline.log` (`timeline.jsonl` for JSON Lines) in the Binary Ninja user folder. |
-| `logTimeline.fileSink.format` | `text` | `text` (the report format) or `jsonl`. Both can be opened again; JSON Lines keeps everything exactly. |
-| `logTimeline.fileSink.maxBytes` | `5242880` | Rotate the file before a record would make it larger than this (1 KiB to 1 GiB). |
-| `logTimeline.fileSink.rotationCount` | `3` | Numbered backups to keep (`timeline.log.1` is the newest). `0` truncates the file instead. |
+| Setting | Title | Default | Meaning |
+| --- | --- | --- | --- |
+| `log_timeline.captureOnStartup` | Capture on Startup | `true` | Start capturing when the plugin loads. |
+| `log_timeline.capacity` | Timeline Capacity | `10000` | Most entries kept in memory (100 to 1,000,000); the oldest are evicted first. |
+| `log_timeline.minimumLevel` | Minimum Level | `info` | Messages below this level are not captured. |
+| `log_timeline.includeStackTraces` | Show Stack Traces | `true` | Show stack traces in reports, text exports and a text log file. They are always captured and kept in CSV, JSON and JSON Lines exports. |
+| `log_timeline.timestampFormat` | Timestamp Format | `local` | `local`, `utc` or `relative` (see above). |
+| `log_timeline.timestampPrecision` | Timestamp Precision | `milliseconds` | `milliseconds` or `microseconds` in reports and text exports. |
+| `log_timeline.showThreads` | Show Thread IDs | `false` | Show the thread id (`T1234`) in reports, text exports and a text log file. It is always captured and exported. |
+| `log_timeline.reportLimit` | Report Entry Limit | `10000` | Most entries shown in one report (the newest matching ones). A report also holds at most 16,777,216 characters of entry text; when the newest entries are longer, fewer are shown and the header says so. Exports are not limited. |
+| `log_timeline.fileSink.enabled` | Write Log File | `false` | Also append every captured entry to a log file. |
+| `log_timeline.fileSink.path` | Log File Path | empty | Log file path. Empty: `log-timeline/timeline.log` (`timeline.jsonl` for JSON Lines) in the Binary Ninja user folder. A relative path is relative to the Binary Ninja user folder. |
+| `log_timeline.fileSink.format` | Log File Format | `text` | `text` (the report format) or `jsonl`. Both can be opened again; JSON Lines keeps everything exactly. |
+| `log_timeline.fileSink.maxBytes` | Log File Size Limit | `5242880` | Rotate the file before a record would make it larger than this (1 KiB to 1 GiB). |
+| `log_timeline.fileSink.rotationCount` | Log File Backups | `3` | Numbered backups to keep (`timeline.log.1` is the newest). `0` truncates the file instead. |
 
 Out-of-range or invalid stored values are replaced by the nearest valid value or the
 default, and a warning names the setting.
+
+Version 1.0.0 kept these settings in the group `logTimeline` (for example
+`logTimeline.capacity`). Each setting lists its old key as an alias (the `aliases`
+property of Binary Ninja's settings schema), so when the plugin loads, Binary Ninja
+carries a value saved under the old key over to the new key and saves it under the
+new key. As a fallback, when an old key is still registered and holds a value while
+the new key has none of its own, the plugin copies the value itself and the Log pane
+says which settings it carried over; a value already set under the new key is never
+changed.
 
 Capturing `debug` messages makes Binary Ninja format them, which can slow analysis.
 
@@ -152,22 +167,30 @@ Capturing `debug` messages makes Binary Ninja format them, which can slow analys
 
 When enabled, each entry is appended to the log file as UTF-8 with LF line endings. The
 thread that logs a message only queues it; a background thread of the plugin writes
-what has queued up in batches and flushes each batch right away, so analysis threads
-never wait for the disk. In the text format, times have microseconds and follow
-`timestampFormat` (UTC when it is `utc`, local time otherwise). Before a record would
-push the file past `maxBytes`, the file is rotated: the oldest backup is dropped, `.1`
-becomes `.2` and so on, and the current file becomes `.1` (a missing backup is filled
-first instead of dropping the oldest). A single record larger than `maxBytes` is
-written alone into a fresh file.
+what has queued up in batches and flushes each batch right away, so the threads that
+log do not wait for the disk while it keeps up (see below for when it does not). In the
+text format, times have microseconds and follow `timestampFormat` (UTC when it is
+`utc`, local time otherwise). Before a record would
+push the file past `maxBytes`, the file is rotated: `.1` becomes `.2` and so on, the
+last backup that moves takes the place of the oldest one (which is how the oldest
+is dropped), and the current file becomes `.1` (a missing backup is filled first
+instead of dropping the oldest). A single record larger than `maxBytes` is written
+alone into a fresh file. The plugin never deletes a log file or a backup; the only
+files it ever deletes are temporary files it has just created itself and could not
+use (an export that failed or was cancelled, a copy that could not be moved into
+place).
 
 On Windows a file cannot be renamed while another program has it open (a viewer, a
 tail tool, a virus scanner, or `Open Log File History` reading it). The rotation then
 waits: the entries go on into the current file, the report header says
 `rotation postponed`, and the rotation is tried again after another sixteenth of
-`maxBytes` (at least 1 KiB). No file is moved until the whole rotation can be done, so no backup goes
-missing. If the file is still held when it reaches twice `maxBytes`, it is copied to
-`.1` and truncated in place instead, which works while it is open elsewhere (only a
-backup that stays open blocks that too; the file then grows until it is released).
+`maxBytes` (at least 1 KiB). The backups that shift are first renamed aside
+(`<backup>.shifting`), and the oldest backup is replaced only when all of them could
+be, so a held file stops the rotation before anything is lost and every file is put
+back where it was. If the file is still held when it reaches twice `maxBytes`, it is
+copied to a new file `<file>.<random>.copying`, which becomes `.1`, and truncated in
+place instead, which works while it is open elsewhere (only a backup that stays open
+blocks that too; the file then grows until it is released).
 
 If Binary Ninja stopped while a record was being written, the incomplete record is
 removed when the file is opened again (in a text file all of its lines, in a JSON Lines
@@ -177,7 +200,9 @@ anything. A text record that was cut off exactly at the end of one of its lines 
 multi-line message or a stack trace) cannot be told apart from a complete one, because
 the text format has no end-of-record marker; it stays in the file as a shorter record.
 In a JSON Lines file every complete line is a complete record, so this cannot happen
-there. While one Binary Ninja process writes the log file it holds a lock on
+there. A rotation that was interrupted is finished when the file is opened again
+(backups that were set aside go back to their places first). While one Binary Ninja
+process writes the log file it holds a lock on
 `<file>.lock`; a second process writes `<name>.<process id><extension>` next to it
 instead, and the report header says so. When the log file settings change, the old
 file is closed (and its lock released) before anything is written to the new one.
@@ -186,9 +211,11 @@ If the file cannot be written or rotated (for example because the path is a dire
 or the disk is full), the log file is stopped, a warning is logged, and the report
 header shows the reason; capture into memory continues. After fixing the cause, use
 `Restart Log File` (`Resume Capture` and changing a `fileSink` setting also retry it).
-If the disk does not keep up at all (65,536 entries are queued and no room frees up
-within two seconds), further entries are left out of the file rather than stalling
-Binary Ninja, and the report header counts them.
+If the disk does not keep up at all (65,536 entries are queued), the thread that logs
+the next message waits once, for up to two seconds, for room. When none frees up, that
+entry is left out of the file, and while the disk stays stalled further entries are
+left out at once (without waiting again) until the queue has drained by half; the
+report header counts them.
 
 `Open Log File History` reads the log file and all its backups, newest first, and
 shows them as one chronological timeline with the number of entries per file in the
@@ -228,7 +255,10 @@ for example) the newest entries that fit are shown, and the header says how many
 ones were left out. The readers are strict: input must be UTF-8 (a byte order
 mark is fine); JSON may nest at most 64 levels, may hold at most four arrays or objects
 per allowed entry (plus 1,024), and may not contain `NaN`, `Infinity` or duplicate
-keys; lines, CSV fields and single JSON values are bounded. An incomplete last line or
+keys; lines, CSV fields and single JSON values are bounded. A JSON file of more than
+64 MiB is read entry by entry: each value in it may be at most 16 Mi characters long,
+and it may have at most 1,024 top-level members (only `format`, `version` and
+`entries` are kept; the others are checked and dropped). An incomplete last line or
 record, as a crash during a write leaves behind, is ignored and reported in the
 header. Any other problem is reported with the line or position it was found at, and
 for JSON Lines, CSV and text files you can choose to open the file anyway, skipping
@@ -250,12 +280,60 @@ least the `timestamp`, `level` and `message` columns, in any order.
   (longer ones are cut with a note saying how many characters were dropped), a logger
   name with at most 256 and a session with at most 64 characters. In memory, at most
   about 256 Mi characters of text are kept regardless of the capacity.
+- A report shows at most `log_timeline.reportLimit` entries and at most 16,777,216
+  characters of entry text (the newest entries that fit); export the timeline to see
+  everything.
 - The message filter is evaluated by Python's `re` module for every entry. The Cancel
   button stops between entries, but a pathological pattern (nested quantifiers such as
   `(a+)+$`) can still take a long time on one long message.
 - The log file is written by a background thread. If Binary Ninja crashes, the entries
   it had not written yet (normally only those of the last few milliseconds) are
   missing from the file.
+- If Binary Ninja stops while a rotation by copy is in progress, the partial copy
+  (`<file>.<random>.copying`) stays next to the log file, because the plugin deletes
+  only temporary files it created in the same operation. Its entries are still in the
+  log file itself, so it can be deleted by hand. Lock files (`<file>.lock`) and the
+  per-process files of a second Binary Ninja process are not removed either.
+
+## Prior art
+
+Log Timeline is a modest helper that builds on work done by others, and it owes them
+thanks:
+
+- [Binary Ninja](https://binary.ninja/) by Vector 35 already shows the messages of
+  the running session in its Log pane, with its own filtering, and its Python API
+  can copy the log to a file or the console with
+  `binaryninja.log.log_to_file(min_level, path, append)` and
+  `binaryninja.log.log_to_stdout(min_level)`. These built-in features cover the
+  everyday use of the log. Log Timeline listens through the public log listener C
+  API of [binaryninja-api](https://github.com/Vector35/binaryninja-api) (MIT License),
+  `BNRegisterLogListener`, which the C++ `LogListener` class also uses, and adds a
+  few conveniences around it: a bounded in-memory timeline in which every entry keeps
+  a sequence number, its thread id and its stack trace; filters by level, logger
+  globs, message regular expression, session, thread and time range; exports that
+  open again with the same entries; and an optional size-capped log file.
+- [lnav](https://github.com/tstack/lnav), the Logfile Navigator by Timothy Stack
+  (BSD 2-Clause License), is a mature log viewer that merges log files into one
+  timeline and filters them by level, time and regular expression, far beyond what
+  this plugin offers. Log Timeline reads only its own formats.
+- The numbered backups of the log file follow the long-standing convention of
+  [logrotate](https://github.com/logrotate/logrotate) (GPL-2.0) and of Python's
+  [`logging.handlers.RotatingFileHandler`](https://docs.python.org/3/library/logging.handlers.html#rotatingfilehandler)
+  (Python Software Foundation License).
+- The file formats follow public specifications: CSV as in
+  [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180), JSON as in
+  [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259),
+  [JSON Lines](https://jsonlines.org/), and timestamps as in
+  [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339). The guard against spreadsheet
+  formulas in CSV exports follows the
+  [OWASP CSV Injection](https://owasp.org/www-community/attacks/CSV_Injection)
+  guidance.
+
+No code from these projects is used; this implementation follows the public Binary
+Ninja API documentation and the public specifications named above. Log Timeline is
+an independent project and is not affiliated with or endorsed by Vector 35, Timothy
+Stack, the logrotate authors, the Python Software Foundation or OWASP. Many thanks to
+all of them for their work and for documenting it openly.
 
 ## Requirements
 
@@ -264,8 +342,10 @@ third-party dependencies, does not use the network and does not collect telemetr
 
 ## Development
 
-`log_timeline/core` is pure Python (standard library only) and holds the models, ring
-buffer, filters, formatter, readers, writers, file sink and settings validation.
+`log_timeline/core` is pure Python (standard library only, no file I/O) and holds the
+models, ring buffer, filters, formatter, readers, writers, log file records and
+settings validation. `log_timeline/files.py` does the file I/O: the rotating log file
+and its background writer, atomic exports and reading files.
 `log_timeline/bn_adapter.py` is the only module that talks to Binary Ninja besides the
 registration in `log_timeline/plugin.py`.
 
@@ -276,12 +356,29 @@ python -m coverage run -m pytest tests/ && python -m coverage report
 
 The tests run against a fake of the Binary Ninja API in `tests/fake_binaryninja`; its
 log listener structure is a real `ctypes` structure, so the callbacks go through genuine
-ctypes marshalling. When a Binary Ninja installation is found (or `BN_API_PATH` points
-at its `python` directory), `tests/test_api_parity.py` also checks the fake and the
-plugin's Binary Ninja API calls against the installed API's Python sources. Every parser
-is fuzzed with at least 2,000 seeded iterations, and the suite passes on Python 3.10
-to 3.14.
+ctypes marshalling. When a Binary Ninja installation is found, `tests/test_api_parity.py`
+also checks the fake and the plugin's Binary Ninja API calls against the installed
+API's Python sources. Every parser is fuzzed with at least 2,000 seeded iterations.
+CI runs the suite on Python 3.10 to 3.13 on Linux, macOS and Windows.
+
+Optional environment variables for the tests:
+
+| Variable | Effect |
+| --- | --- |
+| `BN_API_PATH` | The `python` directory of a Binary Ninja installation for `tests/test_api_parity.py` (found automatically in the usual install locations when unset; the test is skipped when none is found). |
 
 ## License
 
-MIT, Copyright (c) 2026 Kazuma Matsumoto. See [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).
+
+Third-party notices: `.github/workflows/release.yml` is an unmodified copy of the
+release workflow in Vector 35's
+[sample_plugin](https://github.com/Vector35/sample_plugin) repository (MIT License),
+which invites plugin authors to copy it as it is; it is included here with thanks,
+under that license. The test stand-ins in `tests/fake_binaryninja` were written for
+this repository; they reproduce only the names, signatures, enumeration values and
+the `BNLogListener` structure layout of the Binary Ninja Python API
+([binaryninja-api](https://github.com/Vector35/binaryninja-api), Copyright (c) Vector
+35 Inc, MIT License) that the plugin needs, so that the tests can run without Binary
+Ninja. The repository contains no other third-party files or data; the tests
+generate all of their sample data themselves.
