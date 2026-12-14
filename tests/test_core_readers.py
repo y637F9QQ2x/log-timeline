@@ -410,3 +410,75 @@ def test_streamed_json_survives_nesting_beyond_the_recursion_limit():
     deep = '[{"timestamp": 1, "level": "info", "message": "m", "x": ' + "[" * 200_000 + "]" * 200_000 + "}]"
     with pytest.raises(ParseError, match="deeper than 64"):
         stream_json(deep, chunk=1 << 20)
+
+
+def test_lenient_csv_drops_a_record_that_grows_past_the_size_limit(monkeypatch):
+    monkeypatch.setattr(importers, "MAX_RECORD_BYTES", 60)
+    rows = "".join(f"{index}.0,info,row {index}\r\n" for index in range(1, 9))
+    data = "timestamp,level,message\r\n" + '0.5,info,"broken\r\n' + rows
+    with pytest.raises(ParseError, match="a record is longer than 60 bytes"):
+        read_csv(data)
+    result = read_csv(data, lenient=True)
+    assert [entry.message for entry in result.entries] == [f"row {index}" for index in range(1, 9)]
+    assert result.skipped == 1 and "a record is longer than 60 bytes" in (result.first_problem or "")
+
+
+@pytest.mark.parametrize("end", ["\r", "\n", "\r\n"])
+def test_lenient_csv_skips_a_single_line_longer_than_the_record_limit(monkeypatch, end):
+    monkeypatch.setattr(importers, "MAX_RECORD_BYTES", 60)
+    data = "timestamp,level,message\r\n1.0,info,a\r\n" + "x" * 200 + end + "2.0,info,b\n3.0,info,c\r\n"
+    with pytest.raises(ParseError, match="a record is longer than 60 bytes"):
+        read_csv(data)
+    for source in (data, io.BytesIO(data.encode("utf-8"))):
+        result = read_csv(source, lenient=True)
+        assert [entry.message for entry in result.entries] == ["a", "b", "c"]
+        assert result.skipped == 1
+
+
+def test_lenient_csv_long_line_inside_an_open_quote(monkeypatch):
+    monkeypatch.setattr(importers, "MAX_RECORD_BYTES", 60)
+    data = 'timestamp,level,message\r\n0.5,info,"open\r\n' + "y" * 200 + "\r\n1.0,info,a\r\n"
+    result = read_csv(data, lenient=True)
+    assert [entry.message for entry in result.entries] == ["a"]
+    assert result.skipped == 2  # the broken first line, then the over-long one
+
+
+@pytest.mark.parametrize("fmt", ["jsonl", "text"])
+def test_skipping_a_very_long_line_reports_progress_and_can_be_cancelled(fmt):
+    entry = LogEntry(1.0, "info", "lg", "a")
+    first = (to_jsonl([entry]) if fmt == "jsonl" else to_text([entry])).encode("utf-8")
+    data = first + b"x" * (40 << 20) + b"\n"
+    seen: list[int] = []
+
+    def progress(done: int, total: int) -> None:
+        seen.append(done)
+        if (8 << 20) <= done < len(data) - (1 << 20):  # only while the long line is skipped
+            raise Cancelled("cancelled")
+
+    with pytest.raises(Cancelled):
+        importers.read_stream(fmt, io.BytesIO(data), len(data), lenient=True, progress=progress)
+
+
+class _FailsOnce(io.RawIOBase):
+    """A file whose third read fails, as a device that goes away would."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+        self._reads = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        self._reads += 1
+        if self._reads == 3:
+            raise OSError("device gone")
+        return self._data.read(50 if size < 0 else min(size, 50))
+
+
+@pytest.mark.parametrize("lenient", [False, True])
+def test_a_csv_reading_error_is_raised_not_skipped_as_a_long_record(monkeypatch, lenient):
+    monkeypatch.setattr(importers, "MAX_RECORD_BYTES", 60)
+    data = b"timestamp,level,message\r\n" + b"".join(b"%d.0,info,m%d\r\n" % (index, index) for index in range(400))
+    with pytest.raises(ParseError, match="cannot read the input: device gone"):
+        importers.read_stream("csv", _FailsOnce(data), len(data), lenient=lenient)

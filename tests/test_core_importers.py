@@ -543,3 +543,83 @@ def test_read_file(tmp_path):
         read_file(path, max_bytes=1)
     with pytest.raises(OSError):
         read_file(tmp_path / "missing.json")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        "2025-12-14T08:13:20.000000Z INFO    #0 [PE] Invalid timestamp, using 0\n",
+        "# Log Timeline export of timestamp, raw.bndb\n\n    +0.250s INFO    #0 [-] x\n",
+        "\n2025-12-14T08:13:20.000000Z ERROR   #3 [a] bad timestamp, x\n",
+    ],
+)
+def test_a_text_record_mentioning_timestamp_and_a_comma_is_text_not_csv(data):
+    assert detect_format(data) == "text"
+    assert detect_format(data.encode("utf-8"), "timeline.log.1") == "text"
+
+
+@pytest.mark.parametrize("data", ["timestamps,level\n", "the timestamp, said\n", "# timestamp,level\n"])
+def test_csv_needs_a_header_field_named_timestamp(data):
+    with pytest.raises(ParseError, match="unrecognized format"):
+        detect_format(data)
+
+
+def test_a_text_sink_file_whose_first_message_mentions_timestamp_opens(tmp_path):
+    from log_timeline.files import FileSink, detect_file_format, load_file
+
+    path = str(tmp_path / "timeline.log")
+    entry = LogEntry(1765700000.0, "info", "PE", "Invalid timestamp, using 0", "0")
+    sink = FileSink(path, 1024, 3, precision=6)
+    sink.write(entry)
+    sink.close()
+    assert detect_file_format(path) == "text"
+    assert [item.message for item in load_file(path, lenient=True, keep_newest=True).entries] == [entry.message]
+
+
+def _bracket_strings(count: int) -> str:
+    """A JSON array of ``count`` one-character strings that each hold a bracket."""
+    return "[" + ",".join(['"["'] * count) + "]"
+
+
+def test_the_json_container_scan_can_be_cancelled():
+    import io
+
+    from log_timeline.core import importers
+    from log_timeline.core.errors import Cancelled
+
+    seen: list[int] = []
+
+    def progress(done: int, total: int) -> None:
+        seen.append(done)
+        if done > 0:
+            raise Cancelled("cancelled")
+
+    data = _bracket_strings(200_000)  # brackets inside strings: the slow, exact count runs
+    with pytest.raises(Cancelled):
+        importers.read_json(data, max_entries=10, progress=progress)
+    assert seen and 0 < seen[-1] < len(data)
+    raw = data.encode("utf-8")
+    seen.clear()
+    with pytest.raises(Cancelled):
+        importers.read_stream("json", io.BytesIO(raw), len(raw), max_entries=10, progress=progress)
+    # A string with many escape sequences is scanned in several matches; those tick too.
+    escaped = '["' + "\\n" * (66 * 1024) + '"' + ',"["' * 2000 + "]"
+    seen.clear()
+    with pytest.raises(Cancelled):
+        importers.read_json(escaped, max_entries=10, progress=progress)
+    # Without a cancellation the result is what it always was.
+    with pytest.raises(ParseError, match="entries exceed the limit|entry 1"):
+        importers.read_json(data, max_entries=10, progress=lambda done, total: None)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"level,message,timestamp\rinfo,a,1.0\rinfo,b,2.0\r",  # CR-only line breaks, timestamp last
+        b"level,message,timestamp\r\ninfo,a,1.0\r\ninfo,b,2.0\r\n",
+        b'"Timestamp", level,message\r1.0,info,a\r2.0,info,b\r',
+    ],
+)
+def test_a_csv_header_is_found_whatever_its_line_breaks(data):
+    assert detect_format(data) == "csv"
+    assert [entry.message for entry in load_entries(data).entries] == ["a", "b"]

@@ -59,7 +59,7 @@ from .errors import LimitError, ParseError
 from .exporters import CSV_COLUMNS, CSV_OPTIONAL_COLUMNS, FORMAT_NAME, FORMAT_VERSION, FORMULA_PREFIXES, Progress
 from .formatter import RECORD_START
 from .models import LogEntry, entry_weight, short_repr
-from .stream import LineSource, Source
+from .stream import LineSource, LineTooLong, Source
 from .textformat import ORIGIN_LABEL, TextRecordBuilder, parse_iso_time, parse_record_start
 
 __all__ = [
@@ -329,7 +329,10 @@ def _parse_float(text: str) -> float:
     return value
 
 
-def _count_containers(text: str, limit: int) -> int:
+_SCAN_TICK = 1 << 16  # matches between two ``tick`` calls of the container count
+
+
+def _count_containers(text: str, limit: int, tick: Callable[[int], None] | None = None) -> int:
     """Arrays and objects in ``text`` (brackets inside strings do not count), up to ``limit + 1``.
 
     Counting brackets is an upper bound that settles almost every document at C
@@ -337,6 +340,8 @@ def _count_containers(text: str, limit: int) -> int:
     discounted, stopping at the first one too many.  A string with more than
     :data:`_JSON_ESCAPES` escape sequences is skipped in several bounded matches, so
     the memory one match needs does not grow with the escapes in the text.
+    ``tick(position)`` is called every :data:`_SCAN_TICK` matches of that slower scan
+    (for progress and cancellation; it may raise).
     """
     rough = text.count("[") + text.count("{")
     if rough <= limit:
@@ -344,8 +349,13 @@ def _count_containers(text: str, limit: int) -> int:
     count = 0
     pos = 0
     size = len(text)
+    steps = 0
+    escaped = 0
     while True:
         for found in _JSON_SCAN.finditer(text, pos):
+            steps += 1
+            if tick is not None and steps % _SCAN_TICK == 0:
+                tick(found.end())
             if found.lastgroup == "open":
                 count += 1
                 if count > limit:
@@ -359,18 +369,22 @@ def _count_containers(text: str, limit: int) -> int:
             start = pos
             rest = _JSON_STRING_REST.match(text, pos)  # never None: it matches the empty string too
             pos = rest.end()  # type: ignore[union-attr]
+            escaped += 1  # a match takes up to _JSON_ESCAPES escape sequences: tick more often
+            if tick is not None and escaped % 64 == 0:
+                tick(pos)
             # Stop at the closing quote, at the end, or at a lone backslash that ends the text.
             if rest.start("close") >= 0 or pos >= size or pos == start:  # type: ignore[union-attr]
                 break
 
 
-def _check_containers(text: str, limit: int) -> None:
+def _check_containers(text: str, limit: int, tick: Callable[[int], None] | None = None) -> None:
     """Refuse a document with more than ``limit`` arrays and objects before parsing it.
 
     Empty containers cost far more memory than the bytes that spell them, so this
     bounds what :func:`json.loads` may allocate.
     """
-    if _count_containers(text, limit) > limit:
+    count = _count_containers(text, limit) if tick is None else _count_containers(text, limit, tick)
+    if count > limit:
         raise ParseError(f"the JSON document has more than {limit} arrays and objects")
 
 
@@ -394,11 +408,17 @@ def _decoder() -> json.JSONDecoder:
     )
 
 
-def _loads(text: str, *, max_containers: int | None = None) -> Any:
-    """Parse one JSON text strictly; the nesting limit is checked before anything else."""
+def _loads(text: str, *, max_containers: int | None = None, tick: Callable[[int], None] | None = None) -> Any:
+    """Parse one JSON text strictly; the nesting limit is checked before anything else.
+
+    ``tick(position)`` is called while the containers are counted and once before the
+    text is parsed (for progress and cancellation; it may raise).
+    """
     try:
         if max_containers is not None:
-            _check_containers(text, max_containers)
+            _check_containers(text, max_containers, tick)
+        if tick is not None:
+            tick(0)
         value = json.loads(
             text,
             object_pairs_hook=_object_pairs,
@@ -523,7 +543,14 @@ def read_json(
     collector = _Collector(
         max_entries=max_entries, max_chars=max_chars, lenient=False, progress=progress, keep_newest=keep_newest
     )
-    document = _loads(decode_utf8(data, max_bytes=max_bytes), max_containers=4 * max_entries + 1024)
+    text = decode_utf8(data, max_bytes=max_bytes)
+    size = len(text)
+
+    def scanning(position: int) -> None:  # a chance to cancel before and while a large document is checked
+        progress(position, size)  # type: ignore[misc]
+
+    document = _loads(text, max_containers=4 * max_entries + 1024, tick=None if progress is None else scanning)
+    del text
     items = _document_entries(document)
     first = 0
     if len(items) > max_entries:
@@ -777,7 +804,7 @@ def read_jsonl(
             if not lenient:
                 raise ParseError(exc.reason, line=number) from None
             collector.skip(ParseError(exc.reason, line=number))
-            source.skip_line()
+            source.skip_line(on_chunk=collector.tick)
             continue
         if found is None:
             return collector.result("jsonl")
@@ -879,6 +906,10 @@ def _csv_fields(record: bytes, *, base: int, line: int, max_fields: int, max_fie
         return fields, reader.pos, line
 
 
+class _RecordTooLong(ParseError):
+    """A CSV record (or one of its lines) longer than the record limit."""
+
+
 def _iter_csv_records(
     source: LineSource,
     *,
@@ -898,7 +929,9 @@ def _iter_csv_records(
     ``on_error(problem, unterminated)`` is called for a record that cannot be parsed
     (it may re-raise); without it, the problem is raised.  With ``resync`` only the
     first line of a broken record is dropped and reading starts again on the next
-    line, so a stray quote cannot swallow the records after it.  ``on_line()`` is
+    line, so a stray quote cannot swallow the records after it, and a record that
+    grows past ``max_record_bytes`` is reported to ``on_error`` and dropped the same
+    way (a single line that long is skipped up to its line break).  ``on_line()`` is
     called for every line taken (for progress; it may raise).
     """
     pending: deque[tuple[int, bytes, bytes]] = deque()
@@ -911,14 +944,23 @@ def _iter_csv_records(
         offset = source.offset
         try:
             found = source.read_line(max_length=max_record_bytes, cr=True)
-        except ParseError:
-            raise ParseError(f"a record is longer than {max_record_bytes} bytes", line=line, offset=offset) from None
+        except LineTooLong:  # a reading problem is raised as it is: no record is skipped for it
+            raise _RecordTooLong(f"a record is longer than {max_record_bytes} bytes", line=line, offset=offset) from None
         return None if found is None else (offset, found[0], found[1])
 
+    skip_long = on_error is not None and resync
     line = 1
     count = 0
     while True:
-        first = next_line()
+        try:
+            first = next_line()
+        except _RecordTooLong as exc:
+            if not skip_long:
+                raise
+            on_error(exc, False)  # type: ignore[misc]
+            source.skip_line(cr=True, on_chunk=on_line)
+            line += 1
+            continue
         if first is None:
             return
         start, content, terminator = first
@@ -930,8 +972,13 @@ def _iter_csv_records(
         pieces = [first]
         size = len(content) + len(terminator)
         quotes = content.count(b'"')
+        too_long: ParseError | None = None
         while quotes % 2 and terminator:
-            following = next_line()
+            try:
+                following = next_line()
+            except _RecordTooLong as exc:
+                too_long = exc  # the line stays unread: it is read again after the resync
+                break
             if following is None:
                 break
             pieces.append(following)
@@ -939,7 +986,15 @@ def _iter_csv_records(
             size += len(content) + len(terminator)
             quotes += content.count(b'"')
             if size > max_record_bytes:
-                raise ParseError(f"a record is longer than {max_record_bytes} bytes", line=line, offset=start)
+                too_long = ParseError(f"a record is longer than {max_record_bytes} bytes", line=line, offset=start)
+                break
+        if too_long is not None:
+            if not skip_long:
+                raise too_long
+            on_error(too_long, False)  # type: ignore[misc]
+            line += 1  # drop only the first line, as for any other broken record
+            pending.extendleft(reversed(pieces[1:]))  # at most max_record_bytes, read again in order
+            continue
         record = b"".join(part for _, text, end in pieces for part in (text, end))
         at_end = not terminator and source.eof() and not pending
         used = 0
@@ -1182,7 +1237,7 @@ def read_text(
             found = source.read_line(max_length=max_line_bytes)
         except ParseError as exc:
             collector.skip(ParseError(exc.reason, line=number))
-            source.skip_line()
+            source.skip_line(on_chunk=collector.tick)
             finish()  # keep the record read so far; its remaining lines are skipped
             skipping = True
             continue
@@ -1258,6 +1313,19 @@ def _sniff_object(head: bytes) -> str:
     return "jsonl" if isinstance(value, dict) and "entries" not in value else "json"
 
 
+def _is_csv_header(line: bytes) -> bool:
+    """Whether ``line`` looks like a CSV header row: a comma and a field named ``timestamp``.
+
+    The row also ends at a CR (a CSV file may break its lines with CR alone), and a
+    field counts once its spaces and quotes are stripped, case ignored.
+    """
+    row = line.split(b"\r", 1)[0]
+    if b"," not in row or row.startswith(b"#"):
+        return False
+    text = row.decode("utf-8", "replace")
+    return any(field.strip().strip('"').strip().lower() == "timestamp" for field in text.split(","))
+
+
 def _sniff(head: bytes) -> str:
     head = head.lstrip(_JSON_WHITESPACE)
     if not head:
@@ -1267,9 +1335,8 @@ def _sniff(head: bytes) -> str:
     if head.startswith(b"{"):
         return _sniff_object(head)
     lines = head.split(b"\n")
-    first_line = lines[0]
-    if b"," in first_line and b"timestamp" in first_line.lower():
-        return "csv"
+    # A timeline record wins over the CSV rule: a text record (or a text export's
+    # "#" header) may itself mention "timestamp" next to a comma.
     for raw in lines:
         text = raw.rstrip(b"\r").decode("utf-8", "replace")
         if not text.strip() or text.startswith("#"):
@@ -1277,6 +1344,8 @@ def _sniff(head: bytes) -> str:
         if RECORD_START.match(text) is not None:
             return "text"
         break
+    if _is_csv_header(lines[0]):
+        return "csv"
     raise ParseError(
         "unrecognized format: expected a JSON document, JSON Lines, CSV with a header row or a Log Timeline text file"
     )
@@ -1288,9 +1357,9 @@ def detect_format(data: BytesLike | str, filename: str | None = None, *, max_byt
     Content rules: empty (or blank) input is an empty JSON Lines file; a document
     starting with ``[`` is JSON; one starting with ``{`` is JSON Lines when its first
     line is a complete object without an ``entries`` key, otherwise JSON; one whose
-    first line contains a comma and the word ``timestamp`` is CSV; one whose first
-    line that is neither blank nor a ``#`` comment starts like a timeline record is
-    text.  Anything else raises :class:`ParseError`.
+    first line that is neither blank nor a ``#`` comment starts like a timeline record
+    is text; one whose first line contains a comma and a field named ``timestamp`` is
+    CSV.  Anything else raises :class:`ParseError`.
     """
     extension = _extension_format(filename)
     if extension is not None:

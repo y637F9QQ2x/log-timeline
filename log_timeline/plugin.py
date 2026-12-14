@@ -936,7 +936,7 @@ class Controller:
         self.refresh_settings()
         with self._lock:
             entries = self.buffer.entries()
-            origin, monotonic_origin = self.origin, self.origin_monotonic
+            origin = self.origin
         sources = [f"Captured entries ({len(entries):,})"]
         opened = self.opened
         if opened is not None:
@@ -958,13 +958,12 @@ class Controller:
                     self.filter,
                     now=now,
                     origin=origin,
-                    monotonic_origin=None,
                     label=opened.name,
                     empty=f"{opened.name} has no entries",
                 )
                 return
         self._export(
-            fmt, entries, self.filter, now=float(self._clock()), origin=origin, monotonic_origin=monotonic_origin, label="the captured entries"
+            fmt, entries, self.filter, now=float(self._clock()), origin=origin, label="the captured entries"
         )
 
     def export_view(self, fmt: str, view: Any) -> None:
@@ -978,7 +977,7 @@ class Controller:
         name = adapter.view_name(view) or "this view"
         with self._lock:
             entries = self.buffer.entries()
-            origin, monotonic_origin = self.origin, self.origin_monotonic
+            origin = self.origin
         active = AllOf(self.filter, LogFilter(sessions={session, GLOBAL_SESSION}))
         self._export(
             fmt,
@@ -986,7 +985,6 @@ class Controller:
             active,
             now=float(self._clock()),
             origin=origin,
-            monotonic_origin=monotonic_origin,
             label=f"the captured entries of {name}",
             default_stem=f"log-timeline-{os.path.splitext(name)[0] or 'view'}",
             empty=f"no entries of {name} have been captured yet",
@@ -1001,7 +999,6 @@ class Controller:
         *,
         now: float,
         origin: float | None,
-        monotonic_origin: float | None,
         label: str,
         default_stem: str = "log-timeline",
         empty: str = "no entries have been captured yet",
@@ -1012,7 +1009,10 @@ class Controller:
         user = self._resolve(self.filter, now=now, origin=origin) if where is not None else resolved
         if resolved is None or user is None:
             return
-        style = self._time_style(origin, monotonic_origin)
+        # Wall-clock offsets: a text export's "Time origin" header plus each offset must
+        # give back every entry's timestamp when the file is opened again, which
+        # monotonic offsets do not once the wall clock was adjusted during the capture.
+        style = self._time_style(origin)
         described = user.describe(self._local_offset)
 
         def work(task: Any) -> None:

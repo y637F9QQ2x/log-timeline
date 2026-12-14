@@ -146,3 +146,36 @@ def test_against_the_byte_reader_on_random_data():
                 break
             got.append(item[0])
         assert got == expected, (data, limit)
+
+
+@pytest.mark.parametrize(
+    "data, cr, rest",
+    [
+        (b"abcdefghij\nnext\n", False, (b"next", b"\n")),
+        (b"abcdefghij\r\nnext\n", True, (b"next", b"\n")),
+        (b"abcdefghij\rnext\n", True, (b"next", b"\n")),
+        (b"abc\r\nz", True, (b"z", b"")),  # the CR ends one chunk, its LF starts the next
+        (b"abcdefghij\rnext\n", False, None),  # without cr only an LF ends the line
+    ],
+)
+def test_skip_line_ticks_every_chunk(data, cr, rest):
+    for source in (io.BytesIO(data), data):
+        chunks: list[int] = []
+        lines = LineSource(source, max_bytes=100, chunk_size=4)
+        lines.skip_line(cr=cr, on_chunk=lambda: chunks.append(lines.offset))
+        assert lines.read_line(max_length=50, cr=cr) == rest
+        assert chunks == sorted(chunks)
+        assert bool(chunks) == (data.index(b"\r" if cr else b"\n") >= 4)  # a tick per chunk without a break
+
+
+def test_skip_line_stops_when_on_chunk_raises():
+    class Stop(Exception):
+        pass
+
+    def stop() -> None:
+        raise Stop
+
+    lines = LineSource(io.BytesIO(b"x" * 100 + b"\nz"), max_bytes=1000, chunk_size=8)
+    with pytest.raises(Stop):
+        lines.skip_line(on_chunk=stop)
+    assert lines.offset == 8

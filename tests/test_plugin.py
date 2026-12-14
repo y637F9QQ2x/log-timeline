@@ -368,6 +368,21 @@ def test_text_exports_use_the_timestamp_style(make_controller, tmp_path):
     assert from_text(text)[0].timestamp == 1_700_000_000.25  # the origin makes relative times absolute again
 
 
+def test_relative_text_exports_round_trip_after_the_wall_clock_jumps(make_controller, clock, tmp_path):
+    controller = make_controller(timestampFormat="relative")
+    bn.log_info("before")
+    clock.now += 8 * HOUR  # the wall clock is adjusted; the monotonic clock is not
+    bn.log_info("after")
+    captured = [entry.timestamp for entry in controller.buffer.entries()]
+    path = str(tmp_path / "t.txt")
+    bn.queue_answers("get_save_filename_input", path)
+    controller.export("text")
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    # The header origin plus each written offset gives back every captured timestamp.
+    assert [entry.timestamp for entry in from_text(text)] == captured
+
+
 def test_export_can_be_cancelled(controller, tmp_path):
     bn.log_info("something to export")
     controller.export("json")  # the save dialog is cancelled

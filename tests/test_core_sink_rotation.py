@@ -607,3 +607,86 @@ def test_a_rotation_whose_undo_fails_still_reports_the_first_error(tmp_path, mon
         index += 1
     assert "rot.log.1 is in use" in sink.rotation_postponed and sink.is_open
     sink.close()
+
+
+def access_denied(source: str, target: str) -> PermissionError:
+    """What Windows raises when a rename's existing destination is held open by another program."""
+    exc = PermissionError(13, "Access is denied", source)
+    exc.winerror = 5  # type: ignore[attr-defined]
+    exc.filename2 = target
+    return exc
+
+
+class DestinationBlocker:
+    """Makes ``os.replace`` onto a held file fail with ERROR_ACCESS_DENIED, as Windows does."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *held: str) -> None:
+        self.held = set(held)
+        self.real = os.replace
+        monkeypatch.setattr(files_module.os, "replace", self.replace)
+
+    def replace(self, source: str, target: str) -> None:
+        if os.fspath(target) in self.held and os.path.exists(target):
+            raise access_denied(os.fspath(source), os.fspath(target))
+        self.real(source, target)
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_access_denied_on_a_held_destination_postpones_instead_of_stopping(tmp_path, monkeypatch, count):
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, count)
+    index = 0
+    while sink.rotations < count:  # every slot is taken
+        sink.write(entry(index))
+        index += 1
+    blocker = DestinationBlocker(monkeypatch, sink.backup_path(count))
+    while sink.rotation_postponed is None:
+        sink.write(entry(index))  # pre-fix: SinkError ([WinError 5] Access is denied)
+        index += 1
+    assert sink.is_open and f"rot.log.{count} is in use" in sink.rotation_postponed
+    blocker.held.clear()
+    while sink.rotation_postponed is not None:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    found = numbers(sink)
+    assert found == sorted(set(found))
+
+
+def test_access_denied_on_a_read_only_or_missing_destination_is_not_in_use(tmp_path):
+    target = tmp_path / "ro.log.1"
+    target.write_bytes(b"x")
+    assert files_module._in_use(access_denied(str(tmp_path / "a"), str(target)))
+    assert not files_module._in_use(access_denied(str(tmp_path / "a"), str(tmp_path / "missing")))
+    assert not files_module._in_use(access_denied(str(tmp_path / "a"), str(tmp_path)))  # a directory
+    plain = PermissionError(13, "Access is denied", "a")
+    plain.winerror = 5  # type: ignore[attr-defined]
+    assert not files_module._in_use(plain)  # no destination
+    os.chmod(target, 0o444)
+    try:
+        if os.access(target, os.W_OK):  # running as root: permission bits do not apply
+            pytest.skip("the read-only check needs a non-root user")
+        assert not files_module._in_use(access_denied(str(tmp_path / "a"), str(target)))
+    finally:
+        os.chmod(target, 0o666)
+
+
+@windows_only
+def test_a_backup_held_open_by_a_reader_postpones_the_rotation_on_windows(tmp_path):
+    path = str(tmp_path / "rot.log")
+    sink = FileSink(path, MIN_MAX_SIZE, 3)
+    index = 0
+    while sink.rotations < 3:
+        sink.write(entry(index))
+        index += 1
+    with open(sink.backup_path(3), "rb"):  # what Open Log File History does
+        while sink.rotation_postponed is None:
+            sink.write(entry(index))
+            index += 1
+        assert sink.is_open
+    while sink.rotation_postponed is not None:
+        sink.write(entry(index))
+        index += 1
+    sink.close()
+    found = numbers(sink)
+    assert found == sorted(set(found))

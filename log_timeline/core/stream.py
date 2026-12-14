@@ -10,12 +10,12 @@ in chunks, so a large file never has to be held in memory as a whole.  Like
 from __future__ import annotations
 
 import re
-from typing import BinaryIO, Union
+from typing import BinaryIO, Callable, Union
 
 from .bytereader import UTF8_BOM, BytesLike, check_limit, open_reader
 from .errors import ParseError
 
-__all__ = ["CHUNK_BYTES", "LineSource", "Source"]
+__all__ = ["CHUNK_BYTES", "LineSource", "LineTooLong", "Source"]
 
 CHUNK_BYTES = 1 << 20
 _UTF32_BOMS = (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")
@@ -24,6 +24,10 @@ _BREAK = re.compile(rb"[\r\n]")
 
 Source = Union[BytesLike, str, BinaryIO]
 """Input of a streaming reader: bytes, text, or a file opened in binary mode."""
+
+
+class LineTooLong(ParseError):
+    """A line longer than the limit given to :meth:`LineSource.read_line`."""
 
 
 def _is_file(source: object) -> bool:
@@ -122,7 +126,7 @@ class LineSource:
             if lf >= 0:
                 return lf, 1
         if start + window <= len(buffer):
-            raise ParseError(f"a line is longer than {max_length} bytes", offset=self.offset)
+            raise LineTooLong(f"a line is longer than {max_length} bytes", offset=self.offset)
         return len(buffer), 0
 
     def read_chunk(self, count: int) -> bytes:
@@ -133,14 +137,29 @@ class LineSource:
         self._pos += len(chunk)
         return chunk
 
-    def skip_line(self) -> None:
-        """Discard everything up to and including the next LF, however long the line is."""
+    def skip_line(self, *, cr: bool = False, on_chunk: Callable[[], None] | None = None) -> None:
+        """Discard everything up to and including the next line break, however long the line is.
+
+        The break is LF, or CR, LF or CRLF when ``cr`` is true.  The line is searched one
+        chunk at a time, and ``on_chunk()`` is called after every chunk without a break
+        (for progress and cancellation; it may raise, leaving the cursor after that chunk).
+        """
         while True:
-            end = self._buffer.find(b"\n", self._pos)
+            buffer, start = self._buffer, self._pos
+            stop = min(len(buffer), start + self._chunk)
+            if cr:
+                found = _BREAK.search(buffer, start, stop)
+                end = -1 if found is None else found.start()
+            else:
+                end = buffer.find(b"\n", start, stop)
             if end >= 0:
                 self._pos = end + 1
+                if cr and buffer[end] == 0x0D and self._fill(1) and self._buffer[self._pos] == 0x0A:
+                    self._pos += 1  # the LF of a CRLF
                 return
-            self._pos = len(self._buffer)
+            self._pos = stop
+            if on_chunk is not None:
+                on_chunk()
             if not self._fill(1):
                 return
 
@@ -149,8 +168,8 @@ class LineSource:
 
         Lines end with LF (a CR right before it belongs to the terminator), or with CR,
         LF or CRLF when ``cr`` is true.  The last line needs no terminator.  A line of
-        more than ``max_length`` bytes raises :class:`ParseError`; on error the cursor
-        does not move.
+        more than ``max_length`` bytes raises :class:`LineTooLong`, a reading problem a
+        plain :class:`ParseError`; on error the cursor does not move.
         """
         check_limit(max_length, "max_length")
         if self.eof():
@@ -162,6 +181,6 @@ class LineSource:
         if not cr and line.endswith(b"\r"):
             line, terminator = line[:-1], b"\r" + terminator
         if len(line) > max_length:
-            raise ParseError(f"a line is longer than {max_length} bytes", offset=self.offset)
+            raise LineTooLong(f"a line is longer than {max_length} bytes", offset=self.offset)
         self._pos = end + length
         return line, terminator

@@ -597,7 +597,11 @@ class FileSink:
                 pass  # tried again the next time the file is opened
 
     def _postpone(self, handle: BinaryIO, exc: OSError) -> BinaryIO:
-        name = os.path.basename(exc.filename) if isinstance(exc.filename, str) else os.path.basename(self._path)
+        held = _held_destination(exc) if getattr(exc, "winerror", None) == _ACCESS_DENIED else None
+        if held is not None:
+            name = os.path.basename(held)
+        else:
+            name = os.path.basename(exc.filename) if isinstance(exc.filename, str) else os.path.basename(self._path)
         self._postponed = f"rotation postponed because {name} is in use ({exc.strerror or exc}); retrying"
         step = max(MIN_MAX_SIZE, self._max_size // 16)
         double = 2 * self._max_size
@@ -623,11 +627,30 @@ class FileSink:
 
 
 _SHARING_VIOLATIONS = (32, 33)  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+_ACCESS_DENIED = 5  # ERROR_ACCESS_DENIED
 
 
 def _in_use(exc: OSError) -> bool:
-    """Whether ``exc`` means another program has the file open (only Windows refuses that)."""
-    return getattr(exc, "winerror", None) in _SHARING_VIOLATIONS
+    """Whether ``exc`` means another program has the file open (only Windows refuses that).
+
+    Renaming over an existing destination that another program has open fails with
+    ERROR_ACCESS_DENIED rather than a sharing violation; that counts as in use when
+    the destination is an existing, writable regular file (so a read-only file or a
+    directory in the way still fails the rotation).
+    """
+    winerror = getattr(exc, "winerror", None)
+    if winerror in _SHARING_VIOLATIONS:
+        return True
+    return winerror == _ACCESS_DENIED and _held_destination(exc) is not None
+
+
+def _held_destination(exc: OSError) -> str | None:
+    """The destination of a failed rename when it is an existing, writable regular file."""
+    target = getattr(exc, "filename2", None)
+    if not isinstance(target, str):
+        return None
+    # isfile() is False (it never raises) for a name os.access() could not take.
+    return target if os.path.isfile(target) and os.access(target, os.W_OK) else None
 
 
 def _close_quietly(sink: FileSink) -> None:
