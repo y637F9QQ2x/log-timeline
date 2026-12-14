@@ -346,6 +346,45 @@ def test_csv_record_limits():
     assert caught.value.line == 2
 
 
+# A quoted field is searched for its closing quote within 2 * max_field_bytes + 2 bytes
+# (8 bytes after the opening quote for a limit of 3): escaped text any longer cannot fit.
+@pytest.mark.parametrize(
+    "data, expected",
+    [
+        ('"' + '""' * 3 + '"', [['"""']]),  # three escaped quotes: exactly the limit
+        ('"""",x', [['"', "x"]]),
+        ('"a""b",c', [['a"b', "c"]]),
+        ('"abc"\r\n"d""e"', [["abc"], ['d"e']]),
+        ('"",""""', [["", '"']]),
+    ],
+)
+def test_quoted_fields_up_to_the_limit_are_read_within_the_search_window(data, expected):
+    assert records(data, max_field_bytes=3) == expected
+
+
+@pytest.mark.parametrize(
+    "data, message",
+    [
+        ('"' + '""' * 4 + '"', "longer than 3 bytes"),  # no closing quote within the window
+        ('"abcdefg""x"', "longer than 3 bytes"),  # the window ends inside a doubled quote
+        ('"abcdefg",x', "longer than 3 bytes"),  # the closing quote is the last byte of the window
+        ('"' + "a" * 20, "longer than 3 bytes"),  # unterminated, and longer than the window
+        ('"ab""', "unterminated quoted field"),  # unterminated, with an escaped quote
+        ('"a""', "unterminated quoted field"),
+        ('x,"a""b""', "unterminated quoted field"),
+    ],
+)
+def test_quoted_fields_past_the_window_or_unterminated_are_refused(data, message):
+    with pytest.raises(ParseError, match=message) as caught:
+        records(data, max_field_bytes=3)
+    assert caught.value.line == 1
+
+
+def test_a_doubled_quote_cut_by_the_search_window_belongs_to_a_longer_field():
+    assert records('"abcdefg""x"', max_field_bytes=9) == [['abcdefg"x']]
+    assert records('"abcdefg",x', max_field_bytes=7) == [["abcdefg", "x"]]
+
+
 HEADER = "timestamp,level,logger,message,session\r\n"
 
 

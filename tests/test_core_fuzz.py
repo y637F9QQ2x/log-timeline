@@ -523,3 +523,134 @@ def test_streamed_json_agrees_with_the_document_parser():
         assert streamed == whole, (iteration, data[:300])
         agreed += whole is not None
     assert agreed > 0
+
+
+# ------------------------------------------------------- quoted CSV fields against a reference
+
+QUOTE_PIECES = [b'"', b'""', b",", b"a", b"\r", b"\n", b"\r\n", "é".encode("utf-8"), b"\xff"]
+
+
+def reference_csv_fields(record: bytes, max_field_bytes: int, max_fields: int = 64) -> tuple[list[str], int, int] | None:
+    """RFC 4180 fields of the record at the start of ``record``, read byte by byte.
+
+    Returns ``(fields, bytes used, line after the record)`` like the reader's
+    ``_csv_fields`` (starting on line 1), or ``None`` when the record must be refused.
+    """
+    pos, line, size = 0, 1, len(record)
+    fields: list[str] = []
+    while True:
+        if len(fields) >= max_fields:
+            return None
+        raw = bytearray()
+        if pos < size and record[pos] == 0x22:
+            pos += 1
+            while True:
+                if pos >= size:
+                    return None  # no closing quote
+                byte = record[pos]
+                if byte == 0x22:
+                    if pos + 1 < size and record[pos + 1] == 0x22:
+                        raw.append(0x22)
+                        pos += 2
+                        continue
+                    pos += 1
+                    break
+                if byte == 0x0D or (byte == 0x0A and record[pos - 1] != 0x0D):
+                    line += 1  # a line break inside the field (CRLF counts once)
+                raw.append(byte)
+                pos += 1
+            if pos < size and record[pos] not in b",\r\n":
+                return None  # text after the closing quote
+        else:
+            while pos < size and record[pos] not in b'",\r\n':
+                raw.append(record[pos])
+                pos += 1
+            if pos < size and record[pos] == 0x22:
+                return None  # a quote inside an unquoted field
+        if len(raw) > max_field_bytes:
+            return None
+        try:
+            fields.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            return None
+        if pos < size and record[pos] == 0x2C:
+            pos += 1
+            continue
+        if record[pos : pos + 2] == b"\r\n":
+            pos += 2
+            line += 1
+        elif pos < size:
+            pos += 1
+            line += 1
+        return fields, pos, line
+
+
+def test_quoted_csv_fields_agree_with_a_byte_by_byte_reference():
+    rng = random.Random(SEED)
+    accepted = refused = 0
+    for iteration in range(2 * ITERATIONS):
+        record = b"".join(rng.choice(QUOTE_PIECES) for _ in range(rng.randrange(40)))
+        if rng.random() < 0.5:
+            record = b'"' + record
+        limit = rng.randrange(13)
+        expected = reference_csv_fields(record, limit)
+        try:
+            found: tuple[list[str], int, int] | None = importers_module._csv_fields(
+                record, base=0, line=1, max_fields=64, max_field_bytes=limit
+            )
+        except ParseError:
+            found = None
+        except Exception as exc:  # noqa: BLE001 - exactly what this test is looking for
+            pytest.fail(f"iteration {iteration}: _csv_fields raised {exc!r} for {record!r} (limit {limit})")
+        assert found == expected, (iteration, record, limit)
+        accepted += found is not None
+        refused += found is None
+    assert accepted > ITERATIONS // 10 and refused > ITERATIONS // 10
+
+
+# ------------------------------------------------------- JSON container count against a reference
+
+JSON_SCAN_PIECES = ['"', "\\", "[", "{", "]", "}", "a", ",", "\n"]
+
+
+def brackets_outside_strings(text: str) -> int:
+    """Opening brackets outside JSON string literals, character by character."""
+    count, inside, index = 0, False, 0
+    while index < len(text):
+        char = text[index]
+        if inside:
+            if char == "\\":
+                index += 1  # skip the escaped character, if there is one
+            elif char == '"':
+                inside = False
+        elif char == '"':
+            inside = True
+        elif char in "[{":
+            count += 1
+        index += 1
+    return count
+
+
+def reference_containers(text: str, limit: int) -> int:
+    rough = text.count("[") + text.count("{")
+    return rough if rough <= limit else min(brackets_outside_strings(text), limit + 1)
+
+
+def test_container_count_agrees_with_a_character_by_character_reference():
+    rng = random.Random(SEED)
+    for iteration in range(2 * ITERATIONS):
+        text = "".join(rng.choice(JSON_SCAN_PIECES) for _ in range(rng.randrange(60)))
+        limit = rng.randrange(41)
+        assert importers_module._count_containers(text, limit) == reference_containers(text, limit), (iteration, text, limit)
+    # Runs of escapes around the number one match of the scan takes, with every kind of end:
+    # closed, unclosed, an escaped closing quote, and a lone backslash at the very end.
+    for pairs in (1023, 1024, 1025, 2047, 2048, 2049, 5000):
+        for escape in ("\\\\", '\\"', "\\["):
+            for parity in (0, 1):
+                for tail in ("", '"', '"[[{', "[[{", "a\\", '"a\\'):
+                    text = '[{"' + escape * pairs + "\\" * parity + tail
+                    outside = brackets_outside_strings(text)
+                    rough = text.count("[") + text.count("{")
+                    for limit in (0, 1, 2, 3, 4, 5, 6):
+                        expected = rough if rough <= limit else min(outside, limit + 1)
+                        assert importers_module._count_containers(text, limit) == expected, (pairs, escape, parity, tail, limit)

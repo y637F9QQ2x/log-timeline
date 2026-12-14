@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import io
 import json
 import time
 import tracemalloc
+from typing import Callable
 
 import pytest
 
@@ -23,6 +25,7 @@ from log_timeline.files import load_file
 
 ALGORITHMIC_BOUND = 30.0
 """Seconds: generous enough for any machine, far below the minutes a quadratic regression takes."""
+MIB = 1 << 20
 ENTRY = json.dumps({"timestamp": 1, "level": "info", "message": "m"})
 
 # The characters that cost the most bytes in each format.
@@ -186,6 +189,105 @@ def test_running_out_of_memory_is_a_limit_error(monkeypatch):
         importers.read_stream("jsonl", io.BytesIO(b""), 0)
     with pytest.raises(ValueError, match="unknown format"):
         importers.read_stream("xml", io.BytesIO(b""), 0)
+
+
+def test_running_out_of_memory_while_counting_containers_is_a_limit_error(monkeypatch):
+    def exhausted(text: str, limit: int) -> int:
+        raise MemoryError
+
+    monkeypatch.setattr(importers, "_count_containers", exhausted)
+    with pytest.raises(LimitError, match="too large to read"):
+        importers.read_json(b"[1]")
+
+
+# ------------------------------------------------------- escapes cost bounded memory
+
+
+def peak_while(call: Callable[[], object]) -> tuple[object, int]:
+    """What ``call()`` returned (or the ParseError it raised) and the peak of traced memory meanwhile."""
+    tracemalloc.start()
+    try:
+        try:
+            outcome = call()
+        except ParseError as exc:
+            outcome = exc
+        return outcome, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def quoted_record(unit: bytes) -> bytes:
+    """A CSV record whose last field repeats ``unit`` (escaped quotes) to just under MAX_RECORD_BYTES."""
+    record = b'0,info,"' + unit * ((importers.MAX_RECORD_BYTES - 16) // len(unit)) + b'"\n'
+    assert importers.MAX_RECORD_BYTES - 16 <= len(record) <= importers.MAX_RECORD_BYTES
+    return record
+
+
+@pytest.mark.parametrize("unit", [b'""', b'""a'], ids=["doubled-quotes", "doubled-quotes-and-text"])
+def test_a_quoted_csv_field_of_escapes_is_refused_in_bounded_memory(unit):
+    data = b"timestamp,level,message\n" + quoted_record(unit)
+    started = time.monotonic()
+    outcome, peak = peak_while(lambda: importers.read_csv(data))
+    assert time.monotonic() - started < ALGORITHMIC_BOUND
+    assert isinstance(outcome, ParseError), outcome
+    assert f"a field is longer than {importers.MAX_FIELD_BYTES} bytes" in str(outcome) and outcome.line == 2
+    assert peak < 64 * MIB  # the backtracking regular expression used 450 to 700 MiB here
+
+
+def test_lenient_csv_skips_records_of_escapes_in_bounded_memory():
+    data = b"timestamp,level,message\n" + quoted_record(b'""') * 3 + b"1,info,ok\n"
+    started = time.monotonic()
+    result, peak = peak_while(lambda: importers.read_csv(data, lenient=True))
+    assert time.monotonic() - started < ALGORITHMIC_BOUND
+    assert isinstance(result, importers.ReadResult), result
+    assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 3
+    assert f"longer than {importers.MAX_FIELD_BYTES} bytes" in (result.first_problem or "")
+    assert peak < 64 * MIB
+
+
+def test_an_accepted_field_of_doubled_quotes_is_read_in_bounded_memory():
+    data = b'"' + b'""' * importers.MAX_FIELD_BYTES + b'"'
+    result, peak = peak_while(lambda: importers.parse_csv_records(data))
+    assert peak < 64 * MIB  # 150 to 190 MiB with the backtracking regular expression
+    assert result == [(1, ['"' * importers.MAX_FIELD_BYTES])]
+    with pytest.raises(ParseError, match=f"longer than {importers.MAX_FIELD_BYTES} bytes"):
+        importers.parse_csv_records(b'"' + b'""' * (importers.MAX_FIELD_BYTES + 1) + b'"')
+
+
+def test_counting_containers_past_a_string_of_escapes_needs_little_memory():
+    escapes = "\\\\" * 2_000_000
+    for text, expected in (('["' + escapes + '"' + "[" * 20, 11), ('["' + escapes + "[" * 20 + '"', 1)):
+        count, peak = peak_while(functools.partial(importers._count_containers, text, 10))
+        assert count == expected
+        assert peak < 32 * MIB  # one match per string kept about 150 bytes per escape: 290 MiB here
+
+
+ESCAPES = "\\\\" * 5000  # more escape sequences than one match of the container scan takes
+EMPTIES = ",".join(["[]"] * 2000)  # more arrays than max_entries=1 allows (4 * 1 + 1024)
+
+
+def test_brackets_after_a_string_of_escapes_still_count():
+    outside = '[{"timestamp": 1, "level": "info", "message": "' + ESCAPES + '", "extra": [' + EMPTIES + "]}]"
+    with pytest.raises(ParseError, match="more than 1028 arrays and objects"):
+        from_json(outside, max_entries=1)
+    inside = '[{"timestamp": 1, "level": "info", "message": "' + ESCAPES + EMPTIES + '"}]'
+    (entry,) = from_json(inside, max_entries=1)
+    assert entry.message == "\\" * 5000 + EMPTIES
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 1 << 16])
+def test_streamed_members_with_strings_of_escapes_count_only_real_containers(chunk):
+    def stream(text: str) -> list[str]:
+        collector = importers._Collector(max_entries=1, max_chars=10**6, lenient=False, progress=None)
+        source = LineSource(io.BytesIO(text.encode("utf-8")), max_bytes=10**6, chunk_size=chunk)
+        importers._stream_json(source, collector)
+        return [entry.message for entry in collector.entries]
+
+    inside = '{"note": ["' + ESCAPES + EMPTIES + '"], "entries": [' + ENTRY + "]}"
+    assert stream(inside) == ["m"]
+    outside = '{"note": ["' + ESCAPES + '", ' + EMPTIES + '], "entries": [' + ENTRY + "]}"
+    with pytest.raises(ParseError, match="more than 1028 arrays and objects"):
+        stream(outside)
 
 
 # ------------------------------------------------------- progress and Cancel

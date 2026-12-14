@@ -124,7 +124,6 @@ EXTENSIONS: Mapping[str, str] = MappingProxyType({".json": "json", ".jsonl": "js
 _REQUIRED_COLUMNS = ("timestamp", "level", "message")
 _KNOWN_COLUMNS = frozenset(CSV_COLUMNS + CSV_OPTIONAL_COLUMNS + ("time",))
 _UNQUOTED = re.compile(rb'[^",\r\n]*')
-_QUOTED = re.compile(rb'"([^"]*(?:""[^"]*)*)"')
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _DIGITS = re.compile(r"[0-9]{1,20}")
 _JSON_WHITESPACE = b" \t\r\n"
@@ -291,8 +290,14 @@ class _Collector:
 
 _TOO_DEEP = f"the JSON nesting is deeper than {MAX_JSON_DEPTH} levels"
 # A string literal (the closing quote is optional, so an unterminated string can never
-# make the scan restart and go quadratic) or the start of an array or object.
-_JSON_SCAN = re.compile(r'(?P<string>"[^"\\]*(?:\\.[^"\\]*)*"?)|(?P<open>[\[{])', re.DOTALL)
+# make the scan restart and go quadratic) or the start of an array or object.  One match
+# takes at most _JSON_ESCAPES escape sequences, which bounds the regular expression
+# engine's backtracking stack; _JSON_STRING_REST continues a longer string in steps.
+_JSON_ESCAPES = 1024
+_JSON_SCAN = re.compile(
+    r'(?P<string>"[^"\\]*(?:\\.[^"\\]*){0,%d}(?P<close>")?)|(?P<open>[\[{])' % _JSON_ESCAPES, re.DOTALL
+)
+_JSON_STRING_REST = re.compile(r'[^"\\]*(?:\\.[^"\\]*){0,%d}(?P<close>")?' % _JSON_ESCAPES, re.DOTALL)
 _ENTRY_KEYS = frozenset(("timestamp", "level", "logger", "message", "session", "thread", "sequence", "stack_trace"))
 
 
@@ -329,18 +334,34 @@ def _count_containers(text: str, limit: int) -> int:
 
     Counting brackets is an upper bound that settles almost every document at C
     speed; only when it is exceeded are the brackets inside string literals
-    discounted, stopping at the first one too many.
+    discounted, stopping at the first one too many.  A string with more than
+    :data:`_JSON_ESCAPES` escape sequences is skipped in several bounded matches, so
+    the memory one match needs does not grow with the escapes in the text.
     """
     rough = text.count("[") + text.count("{")
     if rough <= limit:
         return rough
     count = 0
-    for found in _JSON_SCAN.finditer(text):
-        if found.lastgroup == "open":
-            count += 1
-            if count > limit:
+    pos = 0
+    size = len(text)
+    while True:
+        for found in _JSON_SCAN.finditer(text, pos):
+            if found.lastgroup == "open":
+                count += 1
+                if count > limit:
+                    return count
+            elif found.start("close") < 0 and found.end() < size:
+                break  # a string with more escape sequences than one match takes
+        else:
+            return count
+        pos = found.end()
+        while True:
+            start = pos
+            rest = _JSON_STRING_REST.match(text, pos)  # never None: it matches the empty string too
+            pos = rest.end()  # type: ignore[union-attr]
+            # Stop at the closing quote, at the end, or at a lone backslash that ends the text.
+            if rest.start("close") >= 0 or pos >= size or pos == start:  # type: ignore[union-attr]
                 break
-    return count
 
 
 def _check_containers(text: str, limit: int) -> None:
@@ -375,9 +396,9 @@ def _decoder() -> json.JSONDecoder:
 
 def _loads(text: str, *, max_containers: int | None = None) -> Any:
     """Parse one JSON text strictly; the nesting limit is checked before anything else."""
-    if max_containers is not None:
-        _check_containers(text, max_containers)
     try:
+        if max_containers is not None:
+            _check_containers(text, max_containers)
         value = json.loads(
             text,
             object_pairs_hook=_object_pairs,
@@ -801,8 +822,14 @@ def _csv_fields(record: bytes, *, base: int, line: int, max_fields: int, max_fie
 
     Returns ``(fields, bytes used, line after the record)``; ``base`` is the absolute
     offset of ``record`` in the input, for error messages.
+
+    A quoted field is found with ``bytes.find`` and ``bytes.replace`` over a window of
+    at most ``2 * max_field_bytes + 2`` bytes (escaped text longer than twice the limit
+    cannot unescape to the limit or less), so its cost is bounded by the field limit
+    and no regular expression has to backtrack over doubled quotes.
     """
     reader = ByteReader(record)
+    data = reader.data
     first_line = line
     fields: list[str] = []
     while True:
@@ -810,10 +837,21 @@ def _csv_fields(record: bytes, *, base: int, line: int, max_fields: int, max_fie
         if len(fields) >= max_fields:
             raise ParseError(f"a record has more than {max_fields} fields", line=first_line, offset=base + start)
         if reader.startswith(b'"'):
-            found = reader.match(_QUOTED)
-            if found is None:
+            begin = start + 1
+            limit = min(len(data), begin + 2 * max_field_bytes + 2)
+            close = data.find(b'"', begin, limit)
+            if 0 <= close < limit - 1 and data[close + 1] == 0x22:
+                # Pair doubled quotes left to right with a same-length placeholder, so the
+                # indices stay aligned and the first quote left over is the closing one.
+                rest = data[close:limit].replace(b'""', b"\0\0").find(b'"')
+                close = -1 if rest < 0 else close + rest
+            if close < 0 or (close == limit - 1 and limit < len(data) and data[limit] == 0x22):
+                # No closing quote in the window, or the window edge cuts a doubled quote.
+                if limit < len(data):
+                    raise ParseError(f"a field is longer than {max_field_bytes} bytes", line=first_line, offset=base + start)
                 raise ParseError("unterminated quoted field", line=line, offset=base + start)
-            raw = found.group(1)
+            raw = data[begin:close]
+            reader.seek(close + 1)
             line += raw.count(b"\n") + raw.count(b"\r") - raw.count(b"\r\n")
             raw = raw.replace(b'""', b'"')
             if not (reader.eof() or reader.startswith(b",") or reader.startswith(b"\r") or reader.startswith(b"\n")):
