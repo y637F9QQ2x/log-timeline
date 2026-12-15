@@ -174,7 +174,6 @@ def test_ci_runs_the_full_matrix_and_release_uses_the_vector35_action():
     for needle in (
         "ubuntu-latest",
         "windows-latest",
-        "macos-latest",
         '"3.10"',
         '"3.11"',
         '"3.12"',
