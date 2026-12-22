@@ -86,7 +86,7 @@ def test_logger_glob_can_be_case_sensitive():
 
 
 def test_logger_glob_uses_unicode_case_folding():
-    entries = [LogEntry(0, "info", "Straße"), LogEntry(1, "info", "STRASSE")]
+    entries = [LogEntry(0, "info", "Stra\xdfe"), LogEntry(1, "info", "STRASSE")]
     assert stamps(LogFilter(logger_pattern="strasse").apply(entries)) == [0.0, 1.0]
 
 
@@ -291,7 +291,7 @@ def test_parse_and_format_sessions():
     assert parse_sessions(" all ") is None
     assert parse_sessions("0, 3 ;10") == {"0", "3", "10"}
     assert format_sessions(None) == ""
-    assert format_sessions({"10", "2", "b", "a", "²"}) == "2,10,a,b,²"
+    assert format_sessions({"10", "2", "b", "a", "\xb2"}) == "2,10,a,b,\xb2"
     assert parse_sessions(format_sessions({"7", "12"})) == {"7", "12"}
     with pytest.raises(FilterError, match="longer than"):
         parse_sessions("y" * 65)

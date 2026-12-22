@@ -343,7 +343,7 @@ def test_an_incomplete_last_json_line_is_ignored_and_reported():
         from_jsonl(torn)
     result = read_jsonl(torn, allow_incomplete_tail=True)
     assert result.entries == ENTRIES[:2] and result.incomplete_tail and result.skipped == 0
-    utf8 = to_jsonl(ENTRIES[:1]).encode() + '{"message": "é'.encode()[:-1]
+    utf8 = to_jsonl(ENTRIES[:1]).encode() + '{"message": "\xe9'.encode()[:-1]
     assert read_jsonl(utf8, allow_incomplete_tail=True).incomplete_tail
     # only a truncated last line is forgiven: complete lines with bad content still fail
     with pytest.raises(ParseError, match="missing 'timestamp'"):

@@ -45,7 +45,7 @@ def test_text_records_are_formatted_entries_with_lf(tmp_path):
 
 def test_jsonl_records_round_trip(tmp_path):
     path = tmp_path / "timeline.jsonl"
-    entries = [make_entry(index, message=f"line\n{index} é") for index in range(5)]
+    entries = [make_entry(index, message=f"line\n{index} \xe9") for index in range(5)]
     with FileSink(path, 4096, 2, line_format="jsonl") as sink:
         for entry in entries:
             sink.write(entry)
@@ -295,8 +295,8 @@ def test_concurrent_writers_never_interleave_records(tmp_path):
 
 def test_write_text_atomic(tmp_path):
     path = tmp_path / "export.txt"
-    assert write_text_atomic(path, "héllo\n") == len("héllo\n".encode("utf-8"))
-    assert read(str(path)) == "héllo\n".encode("utf-8")
+    assert write_text_atomic(path, "h\xe9llo\n") == len("h\xe9llo\n".encode("utf-8"))
+    assert read(str(path)) == "h\xe9llo\n".encode("utf-8")
     write_text_atomic(str(path), "replaced")
     assert read(str(path)) == b"replaced"
     assert sorted(os.listdir(tmp_path)) == ["export.txt"]  # no temporary file is left behind

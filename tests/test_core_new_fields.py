@@ -40,7 +40,7 @@ def test_new_fields_are_validated():
 
 def test_stack_traces_are_cleaned_and_truncated_like_messages():
     entry = LogEntry(0, "info", stack_trace="a\ud800" + "x" * (MAX_MESSAGE_CHARS + 10))
-    assert entry.stack_trace.startswith("a�") and len(entry.stack_trace) <= MAX_MESSAGE_CHARS
+    assert entry.stack_trace.startswith("a\ufffd") and len(entry.stack_trace) <= MAX_MESSAGE_CHARS
     assert "truncated" in entry.stack_trace
     assert entry_weight(LogEntry(0, "info", "ab", "c", "d", stack_trace="xyz")) == 7
 

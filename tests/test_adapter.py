@@ -52,7 +52,7 @@ def capture(buffer, clock):
     [
         (None, ""),
         ("text", "text"),
-        (b"caf\xc3\xa9", "café"),
+        (b"caf\xc3\xa9", "caf\xe9"),
         (b"bad\xff", "bad\ufffd"),
         (bytearray(b"ab"), "ab"),
         (memoryview(b"cd"), "cd"),
@@ -180,7 +180,7 @@ def test_raw_callback_arguments_are_decoded(capture, buffer):
     core.dispatch(7, 1, b"caf\xc3\xa9", tid=1, text=b"bad\xff utf-8")
     core.dispatch(2**63, 1, None, tid=2, text=None)
     assert [(entry.session, entry.logger, entry.message) for entry in buffer.entries()] == [
-        ("7", "café", "bad\ufffd utf-8"),
+        ("7", "caf\xe9", "bad\ufffd utf-8"),
         (str(2**63), "", ""),
     ]
 

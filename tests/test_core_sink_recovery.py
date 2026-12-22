@@ -276,8 +276,8 @@ def test_a_text_log_file_opens_again(tmp_path):
 
 def test_write_chunks_atomic(tmp_path):
     path = tmp_path / "export.txt"
-    assert write_chunks_atomic(path, iter(["a", "é", ""])) == 3
-    assert read(path) == "aé".encode("utf-8")
+    assert write_chunks_atomic(path, iter(["a", "\xe9", ""])) == 3
+    assert read(path) == "a\xe9".encode("utf-8")
 
 
 def test_a_cancelled_or_failing_producer_leaves_nothing_behind(tmp_path):

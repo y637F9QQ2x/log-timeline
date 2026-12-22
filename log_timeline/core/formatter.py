@@ -65,12 +65,16 @@ PRECISIONS = (3, 6)
 _EPOCH = datetime(1970, 1, 1)
 _LINE_BREAKS = re.compile(r"\r\n|\r|\n")
 # Every control (Cc) and format (Cf) character except TAB, the line and paragraph
-# separators, and the "invisible" Hangul fillers: they can move, hide or fake text.
+# separators, the "invisible" Hangul fillers and the other default-ignorable code
+# points (the combining grapheme joiner, the Khmer inherent vowels, the Mongolian
+# free variation selectors, the variation selectors U+FE00-FE0F and U+E0100-E01EF,
+# and the unassigned U+FFF0-FFF8): they can move, hide or fake text.
 _INVISIBLE = (
-    "\x00-\x08\x0a-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2"
-    "\u115f-\u1160\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb"
+    "\x00-\x08\x0a-\x1f\x7f-\x9f\xad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2"
+    "\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufff9-\ufffb"
     "\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
-    "\U000e0000-\U000e007f"
+    "\U000e0000-\U000e007f\U000e0100-\U000e01ef"
 )
 _HEX_ESCAPE = r"x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}"
 _UNESCAPE = re.compile(r"\\(\\|" + _HEX_ESCAPE + ")")
@@ -199,7 +203,10 @@ def escape_text(text: str, extra: str = "") -> str:
     Control and format characters other than TAB (including CR, LF, DEL, C1
     controls, zero-width and bidirectional formatting characters, the soft hyphen,
     U+FEFF and the tag characters U+E0000 to U+E007F), Unicode line and paragraph
-    separators and the Hangul filler characters are replaced by ``\\xNN``,
+    separators, the Hangul filler characters and the other default-ignorable code
+    points (variation selectors U+FE00 to U+FE0F and U+E0100 to U+E01EF, the
+    combining grapheme joiner, the Khmer inherent vowels, the Mongolian free
+    variation selectors and U+FFF0 to U+FFF8) are replaced by ``\\xNN``,
     ``\\uNNNN`` or ``\\UNNNNNNNN`` escapes, so terminal escape sequences, "Trojan
     Source" reordering and invisible "ASCII smuggling" cannot affect what is shown.
     Characters in ``extra`` are escaped too.  A backslash is doubled only where it

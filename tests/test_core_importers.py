@@ -38,7 +38,7 @@ def test_json_document():
 def test_json_accepts_a_bare_array_and_a_minimal_document():
     assert from_json(json.dumps([ENTRY])) == [LogEntry(1.5, "INFO", "L", "M", "0")]
     assert from_json('{"entries": []}') == []
-    assert from_json("﻿[]") == [] and from_json(b"\xef\xbb\xbf[]") == []
+    assert from_json("\ufeff[]") == [] and from_json(b"\xef\xbb\xbf[]") == []
 
 
 def test_json_optional_fields_and_unknown_keys():
@@ -198,7 +198,7 @@ def test_json_encoding_errors():
 
 def test_lone_surrogate_escapes_are_cleaned_not_fatal():
     entry = from_json('[{"timestamp": 0, "level": "info", "message": "a\\ud800b", "logger": "\\udfff"}]')[0]
-    assert entry.message == "a�b" and entry.logger == "�"
+    assert entry.message == "a\ufffdb" and entry.logger == "\ufffd"
 
 
 def test_json_limits():
@@ -297,8 +297,8 @@ def test_rfc_4180_rules(data, expected):
         ("a\n\n\nb", [["a"], ["b"]]),
         ("a, b ,c", [["a", " b ", "c"]]),
         ('"x"\r\n"y"', [["x"], ["y"]]),
-        ("é,中,😀", [["é", "中", "😀"]]),
-        ("﻿a,b", [["a", "b"]]),
+        ("\xe9,\u4e2d,\U0001f600", [["\xe9", "\u4e2d", "\U0001f600"]]),
+        ("\ufeffa,b", [["a", "b"]]),
     ],
 )
 def test_csv_record_edge_cases(data, expected):
@@ -458,7 +458,7 @@ DETECTION = [
     ('{"unfinished": \n', "json"),
     ('{"a": [[[1]]]} trailing}', "json"),
     (json.dumps(ENTRY) + "\n" + json.dumps(ENTRY), "jsonl"),
-    ("﻿" + json.dumps(ENTRY), "jsonl"),
+    ("\ufeff" + json.dumps(ENTRY), "jsonl"),
     ("{}", "jsonl"),
     (HEADER, "csv"),
     ('"timestamp","level","message"\r\n', "csv"),

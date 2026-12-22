@@ -355,6 +355,13 @@ def test_no_mutable_default_arguments(path):
 
 
 @pytest.mark.parametrize("path", PACKAGE_FILES + TEST_FILES, ids=_rel)
+def test_python_sources_are_ascii(path):
+    """Non-ASCII text is written as escapes, so no invisible or bidirectional character hides in a source."""
+    with open(path, "rb") as handle:
+        assert handle.read().isascii(), f"{_rel(path)} contains non-ASCII characters"
+
+
+@pytest.mark.parametrize("path", PACKAGE_FILES + TEST_FILES, ids=_rel)
 def test_sources_parse_with_the_python_310_grammar(path):
     with open(path, encoding="utf-8") as handle:
         ast.parse(handle.read(), filename=path, feature_version=(3, 10))

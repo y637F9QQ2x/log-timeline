@@ -70,8 +70,9 @@ stack trace:
 The fields are: timestamp, level, `#` log session, optionally `T` and the thread id
 (`log_timeline.showThreads`), `[logger]` (`-` when empty) and the message. Control and
 invisible formatting characters in log text (C0/C1 controls, zero-width and
-bidirectional formatting characters, the soft hyphen, tag characters, Unicode line
-separators) are shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN` escapes, so text taken from an
+bidirectional formatting characters, the soft hyphen, tag characters, variation
+selectors and the other default-ignorable characters, Unicode line separators) are
+shown as `\xNN`, `\uNNNN` or `\UNNNNNNNN` escapes, so text taken from an
 analysed binary cannot reorder, hide or smuggle what the report shows. A backslash is
 doubled only where it would otherwise look like such an escape, so Windows paths stay
 readable and the text can be read back exactly.
@@ -103,7 +104,8 @@ them (empty fields do not restrict anything):
 - **Thread ids**: decimal or `0x` hexadecimal thread ids separated by commas.
 - **Since** and **Until**: a time range. `-5m` is five minutes before now (for an
   opened timeline: before its newest entry), `+12.5s` is 12.5 seconds after the start
-  of the relative timestamps, `18:20` is that time today, and `2026-11-29 18:20` or
+  of the relative timestamps, `18:20` is the most recent 18:20 at or before now (for
+  an opened timeline: at or before its newest entry), and `2026-11-29 18:20` or
   `2026-11-29T18:20:00Z` are absolute times (local unless they name `Z` or an
   offset). Units are `ms`, `s`, `m`, `h` and `d`.
 
@@ -297,8 +299,7 @@ least the `timestamp`, `level` and `message` columns, in any order.
 
 ## Prior art
 
-Log Timeline is a modest helper that builds on work done by others, and it owes them
-thanks:
+Related tools and the specifications this plugin follows:
 
 - [Binary Ninja](https://binary.ninja/) by Vector 35 already shows the messages of
   the running session in its Log pane, with its own filtering, and its Python API
@@ -332,8 +333,7 @@ thanks:
 No code from these projects is used; this implementation follows the public Binary
 Ninja API documentation and the public specifications named above. Log Timeline is
 an independent project and is not affiliated with or endorsed by Vector 35, Timothy
-Stack, the logrotate authors, the Python Software Foundation or OWASP. Many thanks to
-all of them for their work and for documenting it openly.
+Stack, the logrotate authors, the Python Software Foundation or OWASP.
 
 ## Requirements
 

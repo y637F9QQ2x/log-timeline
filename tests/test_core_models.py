@@ -147,18 +147,18 @@ def test_text_fields_must_be_str(field, bad):
 
 def test_unpaired_surrogates_are_replaced():
     entry = LogEntry(0, "info", "a\ud800b", "m\udfffx\ud83d", "\udc00")
-    assert (entry.logger, entry.message, entry.session) == ("a�b", "m�x�", "�")
+    assert (entry.logger, entry.message, entry.session) == ("a\ufffdb", "m\ufffdx\ufffd", "\ufffd")
     for text in (entry.logger, entry.message, entry.session):
         text.encode("utf-8")
 
 
 def test_non_bmp_characters_are_kept():
-    entry = LogEntry(0, "info", "😀", "𐍈 中文", "ß")
-    assert (entry.logger, entry.message, entry.session) == ("😀", "𐍈 中文", "ß")
+    entry = LogEntry(0, "info", "\U0001f600", "\U00010348 \u4e2d\u6587", "\xdf")
+    assert (entry.logger, entry.message, entry.session) == ("\U0001f600", "\U00010348 \u4e2d\u6587", "\xdf")
 
 
 def test_control_characters_in_labels_become_spaces():
-    text = "a\nb\tc\x00d\x7fe\x85f g\rh"
+    text = "a\nb\tc\x00d\x7fe\x85f\u2028g\rh"
     entry = LogEntry(0, "info", logger=text, session=text)
     assert entry.logger == "a b c d e f g h"
     assert entry.session == "a b c d e f g h"
@@ -259,7 +259,7 @@ def test_short_repr():
 def test_clean_helpers():
     assert clean_label("a\nb", 10) == "a b"
     assert clean_label("abcdef", 3) == "abc"
-    assert clean_message("x\ud800") == "x�"
+    assert clean_message("x\ud800") == "x\ufffd"
     with pytest.raises(TypeError, match="label"):
         clean_label(1, 3)
     with pytest.raises(TypeError, match="message"):
@@ -279,19 +279,19 @@ def test_truncate_message():
 
 
 def old_clean_label(value: str, limit: int) -> str:
-    text = models._SURROGATES.sub("�", value)
+    text = models._SURROGATES.sub("\ufffd", value)
     return models._LABEL_CONTROLS.sub(" ", text)[:limit]
 
 
 def old_clean_message(value: str) -> str:
-    text = models._SURROGATES.sub("�", value)
+    text = models._SURROGATES.sub("\ufffd", value)
     if len(text) > MAX_MESSAGE_CHARS:
         keep = MAX_MESSAGE_CHARS - 64
         text = text[:keep] + f" [truncated: {len(text) - keep} more characters]"
     return text
 
 
-TRICKY_CHARS = ["a", "\ud800", "\udfff", "\ud83d", "\x00", "\n", "\x85", " ", " ", "é", "😀", " "]
+TRICKY_CHARS = ["a", "\ud800", "\udfff", "\ud83d", "\x00", "\n", "\x85", "\u2028", "\u2029", "\xe9", "\U0001f600", " "]
 
 
 def test_cutting_first_gives_exactly_the_old_results():

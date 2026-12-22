@@ -114,7 +114,7 @@ def test_ask_choice_form():
     bn.queue_answers("get_form_input", [7])
     assert adapter.ask_choice_form("T", ["a", "b"]) == (1, False)  # out-of-range answers are clamped
     bn.queue_answers("get_form_input", [0])
-    assert adapter.ask_choice_form("T", ["timeline 中.jsonl", "b"]) == (0, False)  # labels Latin-1 cannot hold are fine
+    assert adapter.ask_choice_form("T", ["timeline \u4e2d.jsonl", "b"]) == (0, False)  # labels Latin-1 cannot hold are fine
 
 
 def test_progress_reporter():

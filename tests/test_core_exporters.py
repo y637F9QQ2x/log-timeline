@@ -46,8 +46,8 @@ EDGE_CASES = [
     LogEntry(4.0, "info", "", "'", "''"),
     LogEntry(5.0, "info", "comma,logger", 'quote " inside', "a\"b"),
     LogEntry(6.0, "info", "", "line\r\nbreaks\rand\nmore\n", ""),
-    LogEntry(7.0, "info", "", "\x00\x01\x1b[0m\x7f\x85  ‮﻿", ""),
-    LogEntry(8.0, "info", "unicode é中😀", "𐍈 ß \ud800 lone surrogate", "s😀"),
+    LogEntry(7.0, "info", "", "\x00\x01\x1b[0m\x7f\x85\u2028\u2029\u202e\ufeff", ""),
+    LogEntry(8.0, "info", "unicode \xe9\u4e2d\U0001f600", "\U00010348 \xdf \ud800 lone surrogate", "s\U0001f600"),
     LogEntry(9.0, "info", "", " leading and trailing spaces ", " "),
     LogEntry(10.0, "info", "", "".join(TRICKY), ""),
     LogEntry(11.0, "info", "", "x" * 70_000, ""),
@@ -142,7 +142,7 @@ def test_json_is_deterministic_utf8_text():
     text = to_json(EDGE_CASES)
     assert text == to_json(list(EDGE_CASES))
     assert text.endswith("\n")
-    assert "é中😀" in text  # not \\u-escaped
+    assert "\xe9\u4e2d\U0001f600" in text  # not \\u-escaped
     text.encode("utf-8")
     assert to_json(SAMPLE, indent=None).count("\n") == 1
     assert json.loads(to_json([])) == {"format": "log-timeline", "version": 1, "entries": []}
@@ -160,7 +160,7 @@ def test_json_lines_layout():
     assert lines[-1] == "" and len(lines) == 3
     assert lines[0] == '{"timestamp":1234567890.25,"level":"INFO","logger":"Default","message":"Loaded","session":"0"}'
     assert json_line(SAMPLE[1]) == lines[1]
-    assert "\n" not in json_line(LogEntry(0, "info", message="a\nb c"))
+    assert "\n" not in json_line(LogEntry(0, "info", message="a\nb\u2028c"))
     assert to_jsonl([]) == ""
 
 

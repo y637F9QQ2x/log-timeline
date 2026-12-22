@@ -181,7 +181,7 @@ def test_read_line_never_scans_far_ahead():
 def test_open_reader_skips_a_utf8_bom():
     reader = open_reader(UTF8_BOM + b"data", max_bytes=100)
     assert reader.pos == 3 and reader.read(reader.remaining) == b"data"
-    assert open_reader("﻿data", max_bytes=100).read(4) == b"data"
+    assert open_reader("\ufeffdata", max_bytes=100).read(4) == b"data"
 
 
 @pytest.mark.parametrize(
@@ -194,14 +194,14 @@ def test_open_reader_rejects_utf16_and_utf32(bom, name):
 
 
 def test_open_reader_text_input():
-    assert open_reader("é", max_bytes=10).read(2) == "é".encode()
+    assert open_reader("\xe9", max_bytes=10).read(2) == "\xe9".encode()
     with pytest.raises(ParseError, match="surrogate") as caught:
         open_reader("ab\ud800", max_bytes=10)
     assert caught.value.offset == 2
     with pytest.raises(ParseError, match="longer than the limit of 3 bytes"):
         open_reader("abcd", max_bytes=3)
     with pytest.raises(ParseError):
-        open_reader("ééé", max_bytes=4)  # 3 characters, but 6 bytes
+        open_reader("\xe9\xe9\xe9", max_bytes=4)  # 3 characters, but 6 bytes
 
 
 # Well-formed and ill-formed UTF-8 per RFC 3629 / Unicode Table 3-7 (one sequence of each length).
@@ -209,10 +209,10 @@ def test_open_reader_text_input():
     "data, text",
     [
         (b"\x41", "A"),
-        (b"\xc3\xa9", "é"),
-        (b"\xe4\xb8\xad", "中"),
+        (b"\xc3\xa9", "\xe9"),
+        (b"\xe4\xb8\xad", "\u4e2d"),
         (b"\xf0\x9f\x98\x80", "\U0001f600"),
-        (b"\xef\xbf\xbd", "�"),
+        (b"\xef\xbf\xbd", "\ufffd"),
         (b"\xf4\x8f\xbf\xbf", "\U0010ffff"),
     ],
 )

@@ -37,20 +37,50 @@ def normalised(text: str) -> str:
         (BS * 2, BS * 3),
         ("end" + BS, "end" + BS),
         ("a" + BS + "\x1b", "a" + BS * 2 + BS + "x1b"),
-        ("zero​width", "zero" + BS + "u200bwidth"),
+        ("zero\u200bwidth", "zero" + BS + "u200bwidth"),
         ("soft\xadhyphen", "soft" + BS + "xadhyphen"),
-        ("word⁠joiner⁤", "word" + BS + "u2060joiner" + BS + "u2064"),
+        ("word\u2060joiner\u2064", "word" + BS + "u2060joiner" + BS + "u2064"),
         ("tag\U000e0041\U000e007f", "tag" + BS + "U000e0041" + BS + "U000e007f"),
-        ("mongolian᠎", "mongolian" + BS + "u180e"),
-        ("anchor￹￻", "anchor" + BS + "ufff9" + BS + "ufffb"),
-        ("fillerㅤᅟ", "filler" + BS + "u3164" + BS + "u115f"),
-        ("zwj‌‍", "zwj" + BS + "u200c" + BS + "u200d"),
+        ("mongolian\u180e", "mongolian" + BS + "u180e"),
+        ("anchor\ufff9\ufffb", "anchor" + BS + "ufff9" + BS + "ufffb"),
+        ("filler\u3164\u115f", "filler" + BS + "u3164" + BS + "u115f"),
+        ("zwj\u200c\u200d", "zwj" + BS + "u200c" + BS + "u200d"),
         ("tab\tstays", "tab\tstays"),
     ],
 )
 def test_escape_text_is_reversible_and_hides_nothing(text, escaped):
     assert escape_text(text) == escaped
     assert unescape_text(escaped) == text
+
+
+@pytest.mark.parametrize(
+    "first, last",
+    [
+        (0x034F, 0x034F),  # combining grapheme joiner
+        (0x17B4, 0x17B5),  # Khmer inherent vowels
+        (0x180B, 0x180F),  # Mongolian free variation selectors (and the vowel separator)
+        (0xFE00, 0xFE0F),  # variation selectors
+        (0xFFF0, 0xFFF8),  # unassigned default-ignorable code points
+        (0xE0100, 0xE01EF),  # variation selectors supplement
+    ],
+)
+def test_default_ignorable_characters_are_escaped(first, last):
+    for code in (first, (first + last) // 2, last):
+        char = chr(code)
+        text = "a" + char + "b"
+        escaped = escape_text(text)
+        assert char not in escaped and escaped.isascii(), hex(code)
+        expected = f"{BS}u{code:04x}" if code <= 0xFFFF else f"{BS}U{code:08x}"
+        assert escaped == "a" + expected + "b"
+        assert unescape_text(escaped) == text
+
+
+def test_variation_selector_smuggling_is_visible():
+    hidden = "".join(chr(0xE0100 + ord(char)) for char in "secret")
+    escaped = escape_text("ok" + hidden)
+    assert escaped.isascii() and escaped.count(BS + "U000e01") == len("secret")
+    assert unescape_text(escaped) == "ok" + hidden
+    assert escape_text("\u2764\ufe0f") == "\u2764" + BS + "ufe0f"  # the emoji itself stays
 
 
 def test_every_control_and_format_character_is_escaped():
@@ -81,7 +111,7 @@ def test_unescape_leaves_impossible_code_points_alone():
 
 def test_escaping_round_trips_random_text():
     rng = random.Random(42)
-    alphabet = TRICKY + [BS, "x", "u", "U", "4", "1", "0", "f", "​", "\U000e0041", "]", " ", "|", "-"]
+    alphabet = TRICKY + [BS, "x", "u", "U", "4", "1", "0", "f", "\u200b", "\U000e0041", "]", " ", "|", "-"]
     for _ in range(3000):
         text = "".join(rng.choice(alphabet) for _ in range(rng.randrange(12)))
         extra = rng.choice(["", "]", " ", "] "])

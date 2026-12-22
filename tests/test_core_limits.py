@@ -49,7 +49,7 @@ def worst(char: str) -> LogEntry:
 
 
 def test_the_largest_entries_fit_every_reader_limit():
-    for char in (CONTROL, TAG, QUOTE, "é"):
+    for char in (CONTROL, TAG, QUOTE, "\xe9"):
         entry = worst(char)
         line = json_line(entry).encode("utf-8")
         assert len(line) <= importers.MAX_LINE_BYTES, char

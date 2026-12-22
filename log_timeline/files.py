@@ -110,6 +110,7 @@ __all__ = [
     "FileSink",
     "SinkWriter",
     "detect_file_format",
+    "detect_log_file_format",
     "load_file",
     "read_file",
     "write_chunks_atomic",
@@ -1042,6 +1043,26 @@ def detect_file_format(path: str | os.PathLike[str]) -> str:
     """The format :func:`load_file` would read ``path`` as (by extension, else by content)."""
     with _open_regular(path) as handle:
         return _detect_handle(handle, os.fspath(path))  # type: ignore[arg-type]
+
+
+def detect_log_file_format(handle: BinaryIO, configured: str) -> str:
+    """The line format of a log file (or a backup of one) a :class:`FileSink` wrote.
+
+    The format is taken from the content of ``handle`` (a file opened in binary mode at
+    its start, left at its start), whatever the file is called: a log file holds text
+    or JSON Lines records only, and an explicit ``fileSink.path`` may end in ``.json``
+    or ``.csv``.  When the content is neither (a damaged first record, for example),
+    ``configured``, the configured line format, is returned.
+    """
+    if configured not in LINE_FORMATS:
+        raise ValueError(f"unknown line format {configured!r}; expected one of {', '.join(LINE_FORMATS)}")
+    head = handle.read(SNIFF_BYTES)
+    handle.seek(0)
+    try:
+        found = detect_format(head, max_bytes=SNIFF_BYTES)
+    except ParseError:
+        return configured
+    return found if found in LINE_FORMATS else configured
 
 
 def read_file(path: str | os.PathLike[str], *, max_bytes: int = MAX_INPUT_BYTES) -> bytes:

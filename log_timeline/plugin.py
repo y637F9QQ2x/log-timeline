@@ -40,12 +40,12 @@ from .core.filters import (
     parse_threads,
     parse_time_bound,
 )
-from .core.formatter import MAX_UTC_OFFSET, UtcOffset, format_absolute, format_timestamp
+from .core.formatter import MAX_UTC_OFFSET, UtcOffset, escape_text, format_absolute, format_timestamp
 from .core.importers import MAX_ENTRIES, MAX_FILE_BYTES, MAX_TEXT_CHARS, ReadResult
 from .core.logrecords import MAX_ROTATION_COUNT
 from .core.models import LEVELS, LogEntry, level_rank
 from .core.ringbuffer import RingBuffer
-from .files import FileSink, detect_file_format, load_file, write_chunks_atomic
+from .files import FileSink, detect_file_format, detect_log_file_format, load_file, write_chunks_atomic
 
 __all__ = ["COMMANDS", "Controller", "OpenedTimeline", "controller", "local_utc_offset", "register"]
 
@@ -109,6 +109,16 @@ def _entries(number: int, adjective: str = "") -> str:
 
 def _were(number: int) -> str:
     return "was" if number == 1 else "were"
+
+
+def _shown_name(view: Any) -> str:
+    """A view's file name made safe to show (``""`` when unknown).
+
+    A file name can hold bidirectional or invisible characters (a right-to-left
+    override that disguises an extension, for example); they are shown as escapes,
+    as in entry text.
+    """
+    return escape_text(adapter.view_name(view))
 
 
 @dataclass
@@ -431,7 +441,7 @@ class Controller:
     def note_view(self, view: Any) -> None:
         """Remember the file name of a view's log session (for reports and the filter form)."""
         session = adapter.session_of_view(view)
-        name = adapter.view_name(view)
+        name = _shown_name(view)
         if session is None or not name:
             return
         with self._lock:
@@ -658,7 +668,7 @@ class Controller:
                 adapter.show_message(TITLE, "This view has no log session.", error=True)
                 return
             self.note_view(view)
-            name = adapter.view_name(view)
+            name = _shown_name(view)
             scope = _Scope(
                 session,
                 f"{TITLE}: {name}" if name else TITLE,
@@ -859,8 +869,12 @@ class Controller:
                         if info.st_ino and identity in seen:
                             continue  # the writer rotated a file already read to this name
                         seen.add(identity)
+                        # By content, not by name: an explicit fileSink.path may end in .json or
+                        # .csv, and a backup may predate a change of fileSink.format.
+                        fmt = detect_log_file_format(handle, self.config.file_sink_format)
                         result = load_file(
                             name,
+                            fmt=fmt,
                             handle=handle,
                             lenient=True,
                             keep_newest=True,
@@ -974,7 +988,8 @@ class Controller:
             adapter.show_message(TITLE, "This view has no log session.", error=True)
             return
         self.note_view(view)
-        name = adapter.view_name(view) or "this view"
+        raw_name = adapter.view_name(view)
+        name = _shown_name(view) or "this view"
         with self._lock:
             entries = self.buffer.entries()
             origin = self.origin
@@ -986,7 +1001,7 @@ class Controller:
             now=float(self._clock()),
             origin=origin,
             label=f"the captured entries of {name}",
-            default_stem=f"log-timeline-{os.path.splitext(name)[0] or 'view'}",
+            default_stem=f"log-timeline-{os.path.splitext(raw_name)[0] or 'view'}",
             empty=f"no entries of {name} have been captured yet",
             where=f"{name} and global messages",
         )

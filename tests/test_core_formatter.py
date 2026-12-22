@@ -182,10 +182,10 @@ def test_relative_rejects_bad_values(bad, error):
         ("nul\x00", "nul\\x00"),
         ("cr\rlf\n", "cr\\x0dlf\\x0a"),
         ("del\x7f c1\x85\x9b", "del\\x7f c1\\x85\\x9b"),
-        ("ls ps ", "ls\\u2028ps\\u2029"),
-        ("bidi‮⁦⁩‎‏؜", "bidi\\u202e\\u2066\\u2069\\u200e\\u200f\\u061c"),
-        ("bom﻿", "bom\\ufeff"),
-        ("é中😀", "é中😀"),
+        ("ls\u2028ps\u2029", "ls\\u2028ps\\u2029"),
+        ("bidi\u202e\u2066\u2069\u200e\u200f\u061c", "bidi\\u202e\\u2066\\u2069\\u200e\\u200f\\u061c"),
+        ("bom\ufeff", "bom\\ufeff"),
+        ("\xe9\u4e2d\U0001f600", "\xe9\u4e2d\U0001f600"),
     ],
 )
 def test_escape_text(text, escaped):
@@ -199,7 +199,7 @@ def test_escape_text_requires_str():
 
 def test_split_lines_only_splits_on_cr_and_lf():
     assert split_lines("a\r\nb\rc\nd") == ["a", "b", "c", "d"]
-    assert split_lines("a\x0bb\x0cc d\x85e") == ["a\x0bb\x0cc d\x85e"]
+    assert split_lines("a\x0bb\x0cc\u2028d\x85e") == ["a\x0bb\x0cc\u2028d\x85e"]
     assert split_lines("") == [""]
 
 
@@ -225,7 +225,7 @@ def test_multi_line_messages_are_indented():
 
 
 def test_entry_parts_are_escaped():
-    entry = LogEntry(0, "info", "log‮ger", "msg\x1b[2J", "s⁦")
+    entry = LogEntry(0, "info", "log\u202eger", "msg\x1b[2J", "s\u2066")
     assert format_entry(entry) == "1970-01-01T00:00:00.000Z INFO    #s\\u2066 [log\\u202eger] msg\\x1b[2J"
 
 

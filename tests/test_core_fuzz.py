@@ -206,7 +206,7 @@ def test_structured_json_documents():
     assert accepted > 0
 
 
-CSV_PIECES = ['"', '""', ",", "\r", "\n", "\r\n", "a", "1.5", "info", "timestamp", "level", "message", "'=", "é", " ", "\x00"]
+CSV_PIECES = ['"', '""', ",", "\r", "\n", "\r\n", "a", "1.5", "info", "timestamp", "level", "message", "'=", "\xe9", " ", "\x00"]
 
 
 def test_random_csv_token_streams():
@@ -527,7 +527,7 @@ def test_streamed_json_agrees_with_the_document_parser():
 
 # ------------------------------------------------------- quoted CSV fields against a reference
 
-QUOTE_PIECES = [b'"', b'""', b",", b"a", b"\r", b"\n", b"\r\n", "é".encode("utf-8"), b"\xff"]
+QUOTE_PIECES = [b'"', b'""', b",", b"a", b"\r", b"\n", b"\r\n", "\xe9".encode("utf-8"), b"\xff"]
 
 
 def reference_csv_fields(record: bytes, max_field_bytes: int, max_fields: int = 64) -> tuple[list[str], int, int] | None:

@@ -44,7 +44,7 @@ def test_cr_mode_splits_on_every_line_break(chunk):
 
 def test_bytes_and_text_input():
     assert lines(LineSource(b"x\ny", max_bytes=10)) == [(b"x", b"\n"), (b"y", b"")]
-    assert lines(LineSource("é\n", max_bytes=10)) == [("é".encode(), b"\n")]
+    assert lines(LineSource("\xe9\n", max_bytes=10)) == [("\xe9".encode(), b"\n")]
     assert lines(LineSource(bytearray(b"a"), max_bytes=10)) == [(b"a", b"")]
     assert lines(LineSource(b"", max_bytes=10)) == []
     assert LineSource(b"", max_bytes=0).eof()

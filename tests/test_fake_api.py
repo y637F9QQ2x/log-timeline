@@ -221,12 +221,12 @@ def test_background_tasks_run_synchronously():
 
 def test_interaction_answers_and_prompts():
     assert bn.get_text_line_input("p", "t") is None
-    bn.queue_answers("get_text_line_input", "é")
-    assert bn.get_text_line_input("p", "t") == "é".encode("utf-8")  # undecoded bytes, like the real one
+    bn.queue_answers("get_text_line_input", "\xe9")
+    assert bn.get_text_line_input("p", "t") == "\xe9".encode("utf-8")  # undecoded bytes, like the real one
     bn.queue_answers("get_choice_input", 1)
     assert bn.get_choice_input("p", "t", ["a", "b"]) == 1
     with pytest.raises(UnicodeEncodeError):
-        bn.get_choice_input("p", "t", ["中"])  # the real function encodes choices with charmap
+        bn.get_choice_input("p", "t", ["\u4e2d"])  # the real function encodes choices with charmap
     bn.queue_answers("get_int_input", 5)
     bn.queue_answers("get_directory_name_input", "/d")
     bn.queue_answers("get_checkbox_input", True)

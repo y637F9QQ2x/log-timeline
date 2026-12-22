@@ -484,6 +484,36 @@ def test_export_for_the_current_view(controller, tmp_path):
     assert bn.message_boxes[-1]["text"] == "This view has no log session."
 
 
+def test_view_file_names_are_shown_escaped(controller, tmp_path, monkeypatch):
+    raw = "invoice\u202efdp.exe"  # a right-to-left override that disguises the extension
+    shown = "invoice\\u202efdp.exe"
+    view = bn.FakeBinaryView(b"", file=bn.FakeFileMetadata(str(tmp_path / raw)))
+    session = str(view.file.session_id)
+    controller.note_view(view)
+    assert controller.sessions == {session: shown}
+    bn.log.Logger(view.file.session_id, "A").log_info("mine")
+    controller.show_timeline(view)
+    report = last_report()
+    assert report["title"] == f"Log Timeline: {shown}"
+    lines = header(report)
+    assert lines[0] == f"1 of 1 entries are from {shown} and global messages (no filter)"
+    assert f"Sessions: #{session} {shown}" in lines
+    assert all("\u202e" not in text for text in [report["title"], *lines])
+    out = tmp_path / "view.txt"
+    bn.queue_answers("get_save_filename_input", str(out))
+    controller.export_view("text", view)
+    prompt = last_prompt("get_save_filename_input")
+    assert prompt[0] == f"Export 1 of 1 entries from {shown} and global messages as Text"
+    assert prompt[2] == "log-timeline-invoice\u202efdp.txt"  # the suggested file name keeps the real name
+    text = out.read_text(encoding="utf-8")
+    assert text.startswith(f"# Log Timeline export of the captured entries of {shown}\n")
+    assert "\u202e" not in text
+    notes = []
+    monkeypatch.setattr(adapter, "ask_filter", lambda defaults, *, note="": notes.append(note))
+    controller.edit_filter()
+    assert notes == [f"Known sessions: #0 (global), #{session} {shown}"]
+
+
 def test_relative_filter_bounds_without_an_origin_are_reported(controller, tmp_path):
     path = tmp_path / "empty.jsonl"
     path.write_bytes(b"")
@@ -711,6 +741,69 @@ def test_history_with_torn_and_unreadable_files(make_controller, tmp_path):
     assert messages(report) == ["old", "new"]
     assert any("timeline.log.1: Skipped 1 record" in text for text in header(report))
     assert any("timeline.log: Ignored an incomplete last record" in text for text in header(report))
+
+
+@pytest.mark.parametrize("line_format, name", [("jsonl", "timeline.json"), ("jsonl", "timeline.csv"), ("text", "timeline.csv"), ("text", "timeline.jsonl")])
+def test_history_reads_the_log_file_by_content_whatever_its_extension(make_controller, tmp_path, line_format, name):
+    path = tmp_path / name
+    controller = make_controller(
+        **{"fileSink.enabled": True, "fileSink.path": str(path), "fileSink.format": line_format, "fileSink.maxBytes": 1024, "fileSink.rotationCount": 3}
+    )
+    for index in range(20):
+        bn.log_info(f"message {index:02d} " + "x" * 40)
+    assert controller.capture.flush_sink()
+    files = controller.history_files()
+    assert len(files) > 1 and files[-1] == str(path)
+    controller.open_history()
+    report = last_report()
+    assert report["title"] == f"Log Timeline: {name} history"
+    assert not any("Skipped" in text for text in header(report))
+    shown = [text[:10] for text in messages(report)]
+    assert shown == sorted(shown) and shown[-1] == "message 19"
+
+
+def test_history_reads_backups_written_before_a_format_change(make_controller, tmp_path):
+    path = tmp_path / "timeline.log"
+    (tmp_path / "timeline.log.2").write_text("1970-01-01T00:00:01.000Z INFO    #0 [a] oldest\n", encoding="utf-8")
+    (tmp_path / "timeline.log.1").write_text(to_jsonl([LogEntry(2.0, "info", "a", "older")]), encoding="utf-8")
+    path.write_text(to_jsonl([LogEntry(3.0, "info", "a", "newest")]), encoding="utf-8")
+    controller = make_controller(**{"fileSink.path": str(path), "fileSink.format": "jsonl"})
+    controller.open_history()
+    report = last_report()
+    assert messages(report) == ["oldest", "older", "newest"]
+    assert not any("Skipped" in text for text in header(report))
+
+
+def test_history_falls_back_to_the_configured_format_for_unrecognized_content(make_controller, tmp_path):
+    path = tmp_path / "timeline.json"
+    good = to_jsonl([LogEntry(2.0, "info", "a", "kept")])
+    path.write_text("not a record\n" + good, encoding="utf-8")  # a damaged first line
+    controller = make_controller(**{"fileSink.path": str(path), "fileSink.format": "jsonl"})
+    controller.open_history()
+    report = last_report()
+    assert messages(report) == ["kept"]
+    assert any("timeline.json: Skipped 1 record" in text for text in header(report))
+
+
+def test_detect_log_file_format(tmp_path):
+    cases = {
+        b"1970-01-01T00:00:01.000Z INFO    #0 [a] m\n": "text",
+        to_jsonl([LogEntry(1.0, "info")]).encode("utf-8"): "jsonl",
+        b"": "jsonl",
+        b"[]": "text",  # a JSON document is not a log file: the configured format
+        b"timestamp,level,message\n": "text",
+        b"garbage\n": "text",
+    }
+    for data, expected in cases.items():
+        name = tmp_path / "probe"
+        name.write_bytes(data)
+        with open(name, "rb") as handle:
+            assert files_module.detect_log_file_format(handle, "text") == expected, data
+            assert handle.tell() == 0
+    with open(name, "rb") as handle:
+        assert files_module.detect_log_file_format(handle, "jsonl") == "jsonl"
+        with pytest.raises(ValueError):
+            files_module.detect_log_file_format(handle, "csv")
 
 
 def history_entry(file: int, item: int, files: int) -> LogEntry:

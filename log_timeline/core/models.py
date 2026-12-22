@@ -86,7 +86,7 @@ MAX_TIMESTAMP = 253_402_214_400.0
 _TRUNCATION_RESERVE = 64
 _TRUNCATION_MARKER = " [truncated: {} more characters]"
 _SURROGATES = re.compile("[\ud800-\udfff]")
-_LABEL_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+_LABEL_CONTROLS = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def short_repr(value: object, limit: int = 40) -> str:
@@ -179,7 +179,7 @@ def _check_monotonic(value: object) -> float | None:
 def _replace_surrogates(text: str) -> str:
     if _SURROGATES.search(text) is None:
         return text
-    return _SURROGATES.sub("�", text)
+    return _SURROGATES.sub("\ufffd", text)
 
 
 def clean_label(value: object, limit: int, name: str = "label") -> str:
