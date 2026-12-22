@@ -168,13 +168,27 @@ def test_a_stalled_disk_makes_only_the_first_logging_call_wait(tmp_path):
     writer.submit(entry(0))  # taken by the writer thread, which waits at the gate (the stalled disk)
     until(lambda: writer.pending == 0)
     assert writer.submit(entry(1))  # fills the queue
+    waits: list[object] = []  # the timed waits of this (the logging) thread, counted instead of clocked
+    timed_wait = writer._cond.wait_for
+    logging_thread = threading.current_thread()
+
+    def counting_wait(predicate, timeout=None):
+        if threading.current_thread() is logging_thread:
+            waits.append(timeout)
+        return timed_wait(predicate, timeout)
+
+    writer._cond.wait_for = counting_wait  # type: ignore[method-assign]
     started = time.monotonic()
     assert writer.submit(entry(2)) is False
-    assert time.monotonic() - started >= 1.5  # the first call met a full queue: it waited
+    assert waits == [2.0]  # the first call met a full queue: it waited, once, for the whole wait
+    if os.environ.get("LOG_TIMELINE_PERF"):  # opt-in: a wall-clock bound is machine-dependent
+        assert time.monotonic() - started >= 1.5
     started = time.monotonic()
     assert writer.submit(entry(3)) is False
-    assert time.monotonic() - started < 1.0  # still stalled: left out at once, no second wait
-    assert writer.dropped == 2
+    assert waits == [2.0]  # still stalled: left out at once, no second wait
+    if os.environ.get("LOG_TIMELINE_PERF"):  # opt-in: a wall-clock bound is machine-dependent
+        assert time.monotonic() - started < 1.0
+    assert writer.dropped == 2 and writer.pending == 1  # both left out; the queue still holds entry 1
     gate.set()
     assert writer.wait(writer.barrier(), TIMEOUT)  # the queue drains
     assert writer.submit(entry(4))  # and entries are queued again

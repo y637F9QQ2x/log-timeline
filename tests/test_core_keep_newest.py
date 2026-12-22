@@ -8,7 +8,7 @@ import json
 import pytest
 
 from log_timeline.core import importers
-from log_timeline.core.errors import LimitError
+from log_timeline.core.errors import LimitError, ParseError
 from log_timeline.core.exporters import to_csv, to_json, to_jsonl, to_text
 from log_timeline.core.importers import MAX_TEXT_CHARS, read_csv, read_json, read_jsonl, read_text
 from log_timeline.core.models import LogEntry, entry_weight
@@ -114,3 +114,12 @@ def test_a_huge_sink_file_opens_with_its_newest_entries(tmp_path):
     result = load_file(path, max_entries=7, keep_newest=True)
     assert result.entries == (ENTRIES * 50)[-7:] and result.dropped == 493
     assert result.dropped_reason == "more than 7 entries"
+
+
+def test_a_whole_json_document_with_more_containers_than_the_entry_limit_allows_keeps_the_newest():
+    # 1,100 entry objects plus the array exceed 4 * 2 + 1024 containers: keep_newest must still read it.
+    many = [LogEntry(float(index), "info", "a", f"m{index}", "0") for index in range(1100)]
+    result = read_json(to_json(many), max_entries=2, keep_newest=True)
+    assert result.entries == many[-2:] and result.dropped == 1098
+    with pytest.raises(ParseError, match="more than 1032 arrays and objects"):
+        read_json(to_json(many), max_entries=2)  # without keep_newest the container bound still applies

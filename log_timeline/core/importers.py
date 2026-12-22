@@ -538,7 +538,8 @@ def read_json(
     present.  Besides ``max_entries``, a document may contain at most
     ``4 * max_entries + 1024`` arrays and objects in total (the input size bounds
     them too).  With ``keep_newest`` only the newest entries that fit the limits
-    are converted and kept.
+    are converted and kept, and the bound is ``4 * max(max_entries, MAX_ENTRIES) + 1024``
+    (a document with more entries than are kept must still be readable).
     """
     collector = _Collector(
         max_entries=max_entries, max_chars=max_chars, lenient=False, progress=progress, keep_newest=keep_newest
@@ -549,7 +550,8 @@ def read_json(
     def scanning(position: int) -> None:  # a chance to cancel before and while a large document is checked
         progress(position, size)  # type: ignore[misc]
 
-    document = _loads(text, max_containers=4 * max_entries + 1024, tick=None if progress is None else scanning)
+    containers = 4 * (max(max_entries, MAX_ENTRIES) if keep_newest else max_entries) + 1024
+    document = _loads(text, max_containers=containers, tick=None if progress is None else scanning)
     del text
     items = _document_entries(document)
     first = 0
@@ -652,7 +654,10 @@ class _JsonStream:
             except MemoryError:
                 raise LimitError("a JSON value is too large to read", **self.where(start)) from None
             except json.JSONDecodeError as exc:
-                if self._grow(start):
+                # Only an error at the end of the buffered text (or a string still open
+                # there) may be the buffer's end; any other one is a real syntax error.
+                at_end = exc.pos >= len(self.text) - lookahead or exc.msg.startswith("Unterminated string")
+                if at_end and self._grow(start):
                     continue
                 raise ParseError(f"invalid JSON: {exc.msg}", **self.where(exc.pos)) from None
             except ValueError as exc:  # pragma: no cover - the decoder raises no other ValueError today
@@ -801,7 +806,7 @@ def read_jsonl(
         try:
             found = source.read_line(max_length=max_line_bytes)
         except ParseError as exc:
-            if not lenient:
+            if not lenient or not isinstance(exc, LineTooLong):  # a reading problem skips no line
                 raise ParseError(exc.reason, line=number) from None
             collector.skip(ParseError(exc.reason, line=number))
             source.skip_line(on_chunk=collector.tick)
@@ -1231,14 +1236,20 @@ def read_text(
                 return
             collector.add(entry, current.line)
 
+    def discard() -> None:
+        nonlocal builder
+        builder = None  # a record with a line that cannot be read is skipped whole, never kept shortened
+
     while True:
         number += 1
         try:
             found = source.read_line(max_length=max_line_bytes)
         except ParseError as exc:
+            if not isinstance(exc, LineTooLong):  # a reading problem skips no line
+                raise ParseError(exc.reason, line=number) from None
             collector.skip(ParseError(exc.reason, line=number))
             source.skip_line(on_chunk=collector.tick)
-            finish()  # keep the record read so far; its remaining lines are skipped
+            discard()  # the record the line belongs to is skipped with it, as are its remaining lines
             skipping = True
             continue
         if found is None:
@@ -1262,7 +1273,10 @@ def read_text(
                 collector.incomplete_tail = True
                 break
             collector.skip(ParseError(exc.reason, line=number))
-            finish()
+            if RECORD_START.match(raw.decode("utf-8", "replace")) is not None:
+                finish()  # the line starts a new record: the one before it is complete
+            else:
+                discard()  # a line of the current record: the record is skipped with it
             skipping = True
             continue
         if start is not None:

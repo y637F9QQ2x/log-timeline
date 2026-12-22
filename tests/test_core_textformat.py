@@ -223,6 +223,25 @@ def test_lenient_text_skips_long_lines():
     assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 1
 
 
+def test_lenient_text_skips_a_record_whose_own_line_cannot_be_read_whole():
+    # A record that lost one of its lines is skipped (and counted), never kept with a shortened message.
+    good = "1970-01-01T00:00:00.000Z INFO    #0 [a] a\n    one\n"
+    ok = "1970-01-01T00:00:01.000Z INFO    #0 [a] ok\n"
+    long = good + "    " + "x" * 100 + "\n    three\n" + ok
+    result = read_text(long, max_line_bytes=50, lenient=True)
+    assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 1
+    invalid = good.encode() + b"    \xff\n    three\n" + ok.encode()
+    result = read_text(invalid, lenient=True)
+    assert [entry.message for entry in result.entries] == ["ok"] and result.skipped == 1
+    assert "invalid UTF-8" in (result.first_problem or "")
+    # A bad line that starts a new record leaves the complete record before it as it is.
+    bad_start = good.encode() + b"1970-01-01T00:00:01.000Z INFO    #0 [a] \xff\n    cont\n" + ok.encode()
+    result = read_text(bad_start, lenient=True)
+    assert [entry.message for entry in result.entries] == ["a\none", "ok"] and result.skipped == 1
+    with pytest.raises(ParseError, match="invalid UTF-8"):
+        read_text(invalid)
+
+
 def test_an_incomplete_last_text_line_can_be_ignored():
     good = "1970-01-01T00:00:00.000Z INFO    #0 [a] x\n"
     for torn in ("1970-01-01T00:0", "1970-02-30T00:00:00.000Z INFO    #0 [a] y", "\xff"):

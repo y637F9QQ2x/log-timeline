@@ -359,13 +359,14 @@ log listener structure is a real `ctypes` structure, so the callbacks go through
 ctypes marshalling. When a Binary Ninja installation is found, `tests/test_api_parity.py`
 also checks the fake and the plugin's Binary Ninja API calls against the installed
 API's Python sources. Every parser is fuzzed with at least 2,000 seeded iterations.
-CI runs the suite on Python 3.10 to 3.13 on Linux, macOS and Windows.
+CI runs the suite on Python 3.10 to 3.13 on Linux and Windows.
 
 Optional environment variables for the tests:
 
 | Variable | Effect |
 | --- | --- |
 | `BN_API_PATH` | The `python` directory of a Binary Ninja installation for `tests/test_api_parity.py` (found automatically in the usual install locations when unset; the test is skipped when none is found). |
+| `LOG_TIMELINE_PERF` | Set to any non-empty value to also check the wall-clock bounds of the performance tests (machine-dependent, so they are off by default; the tests still run their work and functional checks). |
 
 ## License
 

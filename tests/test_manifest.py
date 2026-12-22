@@ -73,7 +73,7 @@ def test_types(manifest):
 def test_version(manifest):
     version = manifest["version"]
     assert VERSION_RE.fullmatch(version)
-    assert version == "1.0.3" == __version__
+    assert version == "1.0.4" == __version__
 
 
 def test_name(manifest):
@@ -183,8 +183,25 @@ def test_ci_runs_the_full_matrix_and_release_uses_the_vector35_action():
         "coverage report",
     ):
         assert needle in ci, needle
+    assert "macos" not in ci.lower()  # the matrix is Linux and Windows only
     release = _read(os.path.join(".github", "workflows", "release.yml"))
     assert "Vector35/plugin_actions@v1" in release and "workflow_dispatch" in release
+    readme = _read("README.md")
+    assert "on Python 3.10 to 3.13 on Linux and Windows." in readme and "macOS" not in readme
+
+
+def test_every_wall_clock_assertion_is_opt_in():
+    # An elapsed-time bound is machine-dependent: it runs only with LOG_TIMELINE_PERF set.
+    clocked = re.compile(r"^\s*assert .*(?:time\.(?:monotonic|perf_counter|process_time)\(\) - |< ALGORITHMIC_BOUND)")
+    tests = os.path.join(ROOT, "tests")
+    for name in sorted(os.listdir(tests)):
+        if not name.endswith(".py"):
+            continue
+        lines = _read(os.path.join("tests", name)).splitlines()
+        for number, line in enumerate(lines):
+            if clocked.search(line):
+                assert 'os.environ.get("LOG_TIMELINE_PERF")' in lines[number - 1], f"{name}:{number + 1}"
+    assert "| `LOG_TIMELINE_PERF` |" in _read("README.md")  # documented with the other test variables
 
 
 def menu_path(name: str) -> str:

@@ -172,6 +172,24 @@ def test_streamed_json_values_are_bounded(monkeypatch):
         stream_json('{"note": "' + "x" * 1000 + '", "entries": []}', chunk=10)
 
 
+def test_a_streamed_syntax_error_is_not_reported_as_a_value_too_long(monkeypatch):
+    # A real syntax error well inside the buffered text must not grow the buffer past the value limit.
+    monkeypatch.setattr(importers, "MAX_VALUE_CHARS", 100)
+    good = '{"timestamp": 1, "level": "info", "message": "m"}'
+    text = "[\n" + good + ',\n{"timestamp": 1,, "level": "info"},\n' + ",\n".join([good] * 200) + "\n]"
+    for chunk in (7, 1 << 16):
+        with pytest.raises(ParseError, match="invalid JSON: Expecting property name") as caught:
+            stream_json(text, chunk=chunk)
+        assert not isinstance(caught.value, LimitError) and caught.value.line == 3
+    # A value cut by the end of the buffer still grows: an open string and a number across chunks.
+    assert [entry.message for entry in stream_json("[" + good.replace('"m"', '"' + "y" * 30 + '"') + "]", chunk=3)] == [
+        "y" * 30
+    ]
+    assert [entry.timestamp for entry in stream_json('[{"timestamp": 12345.25, "level": "info", "message": "m"}]', chunk=2)] == [
+        12345.25
+    ]
+
+
 def test_a_large_json_file_is_streamed(tmp_path, monkeypatch):
     monkeypatch.setattr(importers, "MAX_INPUT_BYTES", 50)
     path = tmp_path / "big.json"
@@ -482,3 +500,31 @@ def test_a_csv_reading_error_is_raised_not_skipped_as_a_long_record(monkeypatch,
     data = b"timestamp,level,message\r\n" + b"".join(b"%d.0,info,m%d\r\n" % (index, index) for index in range(400))
     with pytest.raises(ParseError, match="cannot read the input: device gone"):
         importers.read_stream("csv", _FailsOnce(data), len(data), lenient=lenient)
+
+
+class _Trickle(io.RawIOBase):
+    """A file that hands out at most 50 bytes per read."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        return self._data.read(50 if size < 0 else min(size, 50))
+
+
+@pytest.mark.parametrize("fmt", ["jsonl", "text"])
+def test_a_lenient_line_reader_raises_a_reading_problem_instead_of_skipping_lines(fmt):
+    if fmt == "jsonl":
+        data = b"".join(b'{"timestamp": %d, "level": "info", "message": "m%d"}\n' % (index, index) for index in range(40))
+        reader = read_jsonl
+    else:
+        data = b"".join(b"1970-01-01T00:00:%02d.000Z INFO    #0 [a] m%d\n" % (index, index) for index in range(40))
+        reader = importers.read_text
+    with pytest.raises(ParseError, match="cannot read the input: device gone"):
+        reader(_FailsOnce(data), lenient=True)
+    with pytest.raises(ParseError, match="the input is longer than the limit of 200 bytes"):
+        reader(_Trickle(data), lenient=True, max_bytes=200)
+    assert len(reader(_Trickle(data), lenient=True).entries) == 40  # a whole read still skips nothing

@@ -100,7 +100,7 @@ def last_text_record(tail: bytes, *, whole: bool) -> int | None:
         line = tail[start : begin - 1].decode("utf-8", "replace")
         if RECORD_START.match(line) is not None and not line.startswith(" "):
             return start
-        if not line.startswith(" "):
-            return None  # neither a start line nor a continuation line
+        if line and not line.startswith(" "):
+            return None  # neither a start line nor a continuation line (a blank message line is one)
         begin = start
     return None

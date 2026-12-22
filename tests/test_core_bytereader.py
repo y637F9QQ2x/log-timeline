@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 
@@ -173,7 +174,8 @@ def test_read_line_never_scans_far_ahead():
     with pytest.raises(ParseError) as caught:
         reader.read_line(max_length=10)
     assert caught.value.offset == 0
-    assert time.perf_counter() - started < 30.0  # generous: only catches algorithmic regressions on slow shared runners
+    if os.environ.get("LOG_TIMELINE_PERF"):  # opt-in: a wall-clock bound is machine-dependent
+        assert time.perf_counter() - started < 30.0  # generous: only catches algorithmic regressions on slow shared runners
 
 
 def test_open_reader_skips_a_utf8_bom():

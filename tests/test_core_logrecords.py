@@ -43,3 +43,15 @@ def test_last_text_record():
     assert last_text_record(b"not a record", whole=True) is None
     assert last_text_record(b"x\n    continued", whole=True) is None  # no start line above it
     assert last_text_record(b"2026-11-2", whole=False) is None  # the line may start before the tail
+
+
+def test_last_text_record_walks_past_blank_message_lines():
+    start = b"2026-11-29T18:21:03.123456Z INFO    #0 [a] m"
+    assert last_text_record(b"older\n" + start + b"\n\n    b\n    cc", whole=True) == 6
+    assert last_text_record(start + b"\n\n\n    cc", whole=True) == 0
+    assert last_text_record(b"x\n\n    cc", whole=True) is None  # still no start line above it
+    # What the sink really writes: an empty interior message line renders as an empty line.
+    record = render_record(LogEntry(1_234_567_890.5, "info", "x", "a\n\nb\ncc", "1"))
+    assert b"\n\n" in record
+    torn = record[: record.rindex(b"cc") + 1]
+    assert last_text_record(b"older\n" + torn, whole=True) == 6
