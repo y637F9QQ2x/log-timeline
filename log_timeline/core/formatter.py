@@ -67,14 +67,15 @@ _LINE_BREAKS = re.compile(r"\r\n|\r|\n")
 # Every control (Cc) and format (Cf) character except TAB, the line and paragraph
 # separators, the "invisible" Hangul fillers and the other default-ignorable code
 # points (the combining grapheme joiner, the Khmer inherent vowels, the Mongolian
-# free variation selectors, the variation selectors U+FE00-FE0F and U+E0100-E01EF,
-# and the unassigned U+FFF0-FFF8): they can move, hide or fake text.
+# free variation selectors, the variation selectors U+FE00-FE0F, the unassigned
+# U+FFF0-FFF8 and the whole block U+E0000-E0FFF with the tag characters and the
+# variation selectors U+E0100-E01EF): they can move, hide or fake text.
 _INVISIBLE = (
     "\x00-\x08\x0a-\x1f\x7f-\x9f\xad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2"
     "\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164"
     "\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufff9-\ufffb"
     "\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
-    "\U000e0000-\U000e007f\U000e0100-\U000e01ef"
+    "\U000e0000-\U000e0fff"
 )
 _HEX_ESCAPE = r"x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}"
 _UNESCAPE = re.compile(r"\\(\\|" + _HEX_ESCAPE + ")")

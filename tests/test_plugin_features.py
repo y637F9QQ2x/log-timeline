@@ -806,6 +806,48 @@ def test_detect_log_file_format(tmp_path):
             files_module.detect_log_file_format(handle, "csv")
 
 
+def test_detect_log_file_format_looks_past_a_damaged_first_line(tmp_path):
+    text = b"1970-01-01T00:00:01.000Z INFO    #0 [a] m\n"
+    jsonl = to_jsonl([LogEntry(1.0, "info", "a", "m")]).encode("utf-8")
+    cases = [
+        (b"{broken\n" + jsonl, "text", "jsonl"),  # a JSON Lines file under a text sink
+        (b"garbage\n\n" + text, "jsonl", "text"),  # a text file under a JSON Lines sink
+        (b"garbage\n" + b"   " + jsonl, "text", "text"),  # an indented line is no JSON Lines record
+        (b"garbage\nmore garbage\n", "jsonl", "jsonl"),  # nothing recognizable: the configured format
+    ]
+    for data, configured, expected in cases:
+        name = tmp_path / "probe"
+        name.write_bytes(data)
+        with open(name, "rb") as handle:
+            assert files_module.detect_log_file_format(handle, configured) == expected, data
+            assert handle.tell() == 0
+
+
+def test_detect_log_file_format_ignores_a_line_cut_by_the_sniff_limit(tmp_path, monkeypatch):
+    jsonl = to_jsonl([LogEntry(1.0, "info", "a", "m")]).encode("utf-8")
+    data = b"{broken\n" + jsonl
+    monkeypatch.setattr(files_module, "SNIFF_BYTES", len(data) - 1)  # the record loses its line break
+    name = tmp_path / "probe"
+    name.write_bytes(data)
+    with open(name, "rb") as handle:
+        assert files_module.detect_log_file_format(handle, "text") == "text"
+    monkeypatch.setattr(files_module, "SNIFF_BYTES", len(data))
+    with open(name, "rb") as handle:
+        assert files_module.detect_log_file_format(handle, "text") == "jsonl"
+
+
+def test_history_reads_a_backup_in_the_other_format_with_a_damaged_first_line(make_controller, tmp_path):
+    path = tmp_path / "timeline.log"
+    good = to_jsonl([LogEntry(1.0, "info", "a", "first"), LogEntry(2.0, "info", "a", "second")])
+    (tmp_path / "timeline.log.1").write_text("{torn\n" + good, encoding="utf-8")
+    path.write_text("1970-01-01T00:00:03.000Z INFO    #0 [a] newest\n", encoding="utf-8")
+    controller = make_controller(**{"fileSink.path": str(path), "fileSink.format": "text"})
+    controller.open_history()
+    report = last_report()
+    assert messages(report) == ["first", "second", "newest"]
+    assert any("timeline.log.1: Skipped 1 record" in text for text in header(report))
+
+
 def history_entry(file: int, item: int, files: int) -> LogEntry:
     return LogEntry(float(100 * (files - file) + item), "info", "", f"f{file}e{item}")
 

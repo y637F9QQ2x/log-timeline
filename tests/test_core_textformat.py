@@ -62,6 +62,9 @@ def test_escape_text_is_reversible_and_hides_nothing(text, escaped):
         (0xFE00, 0xFE0F),  # variation selectors
         (0xFFF0, 0xFFF8),  # unassigned default-ignorable code points
         (0xE0100, 0xE01EF),  # variation selectors supplement
+        (0xE0080, 0xE00FF),  # unassigned, between the tags and the selectors
+        (0xE01F0, 0xE0FFF),  # unassigned, rest of the default-ignorable block
+        (0xE0200, 0xE0200),
     ],
 )
 def test_default_ignorable_characters_are_escaped(first, last):

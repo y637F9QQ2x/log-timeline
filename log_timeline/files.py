@@ -75,7 +75,7 @@ from typing import BinaryIO, Callable, Iterable, Iterator
 from .core.bytereader import check_limit
 from .core.errors import LimitError, ParseError, SinkError
 from .core.exporters import Progress
-from .core.formatter import UtcOffset
+from .core.formatter import RECORD_START, UtcOffset
 from .core.importers import (
     FORMATS,
     MAX_ENTRIES,
@@ -1051,8 +1051,11 @@ def detect_log_file_format(handle: BinaryIO, configured: str) -> str:
     The format is taken from the content of ``handle`` (a file opened in binary mode at
     its start, left at its start), whatever the file is called: a log file holds text
     or JSON Lines records only, and an explicit ``fileSink.path`` may end in ``.json``
-    or ``.csv``.  When the content is neither (a damaged first record, for example),
-    ``configured``, the configured line format, is returned.
+    or ``.csv``.  When the first line decides nothing (a damaged first record, for
+    example), the first later line of the sniffed head that is a text record start
+    or a whole JSON object decides; a last line the sniff limit may have cut is not
+    looked at.  When no line is recognizable, ``configured``, the configured line
+    format, is returned.
     """
     if configured not in LINE_FORMATS:
         raise ValueError(f"unknown line format {configured!r}; expected one of {', '.join(LINE_FORMATS)}")
@@ -1061,8 +1064,19 @@ def detect_log_file_format(handle: BinaryIO, configured: str) -> str:
     try:
         found = detect_format(head, max_bytes=SNIFF_BYTES)
     except ParseError:
-        return configured
-    return found if found in LINE_FORMATS else configured
+        found = ""
+    if found in LINE_FORMATS:
+        return found
+    lines = head.split(b"\n")
+    if len(head) >= SNIFF_BYTES:
+        lines.pop()  # possibly cut by the sniff limit
+    for raw in lines:
+        line = raw.rstrip(b"\r")
+        if RECORD_START.match(line.decode("utf-8", "replace")) is not None:
+            return "text"
+        if line.startswith(b"{") and is_json_object(line):
+            return "jsonl"
+    return configured
 
 
 def read_file(path: str | os.PathLike[str], *, max_bytes: int = MAX_INPUT_BYTES) -> bytes:
