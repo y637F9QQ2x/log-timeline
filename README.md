@@ -327,9 +327,9 @@ Stack, the logrotate authors, the Python Software Foundation or OWASP.
 ## Requirements
 
 Binary Ninja build 10601 or newer with Python 3.10 or newer. Apart from Binary Ninja,
-the plugin needs only the Python standard library. It works offline and collects no
-telemetry; `tests/test_engineering_rules.py` checks that no plugin module imports a
-network module such as `socket`, `urllib` or `http`.
+the plugin needs only the Python standard library. It does not use the network or
+collect telemetry; `tests/test_engineering_rules.py` checks that no plugin module
+imports a network module such as `socket`, `urllib` or `http`.
 
 ## Development
 
