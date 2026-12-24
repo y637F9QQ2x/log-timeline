@@ -1,25 +1,25 @@
 # Log Timeline
 
-A timestamped, filterable log console for Binary Ninja.
-
-Log Timeline registers a log listener with the Binary Ninja core when it is loaded.
-Every message at or above the minimum level (`info` by default) logged after that, by
-the core, the UI or any plugin, is recorded with the time it arrived, its level, logger
-name, log session, the id of the thread that logged it and, when Binary Ninja attaches
-one, its stack trace. The newest entries are kept in memory and shown as a plain-text
-timeline report. You can filter the timeline by level, logger, message, session, thread
-and time range, export it, open saved timelines and log files again, and optionally
-mirror every entry to a size-capped, rotating log file.
+Log Timeline records the messages Binary Ninja logs and shows them as a filterable,
+timestamped plain-text timeline. When it is loaded, the plugin registers a log listener
+with the Binary Ninja core. From then on, every message at or above the minimum level
+(`info` by default), whether the core, the UI or any plugin logged it, is recorded with
+the time it arrived, its level, logger name, log session, the id of the thread that
+logged it and, when Binary Ninja attaches one, its stack trace. The newest entries are
+kept in memory and shown as a timeline report. You can filter the timeline by level,
+logger, message, session, thread and time range, export it, open saved timelines and
+log files again, and optionally mirror every entry to a size-capped, rotating log file.
 
 ## Installation
 
-Install Log Timeline from the Extension Manager (**Plugins > Manage Extensions**), or
-clone this repository into the Binary Ninja user plugins folder (**Plugins > Open
-Plugin Folder...**) and restart Binary Ninja. Capture starts when the plugin loads.
+Install Log Timeline from the Extension Manager (`Plugins > Manage Extensions`), or
+clone this repository into the Binary Ninja user plugins folder
+(`Plugins > Open Plugin Folder...`) and restart Binary Ninja. Capture starts when the
+plugin loads.
 
 ## Commands
 
-All commands are in the **Plugins > Log Timeline** menu (and the command palette).
+All commands are in the `Plugins > Log Timeline` menu (and the command palette).
 Commands marked *view* need an open binary.
 
 | Command | What it does |
@@ -87,27 +87,15 @@ belongs to as views are opened and lists them in reports and in the filter form.
 `Set Filter...` asks for these criteria; an entry is shown only when it meets all of
 them (empty fields do not restrict anything):
 
-- **Levels**: level names separated by commas or spaces (`info, error`); a trailing
-  `+` adds every more severe level (`warning+` is WARNING, ERROR and ALERT). The
-  levels are DEBUG, INFO, WARNING (or `warn`), ERROR and ALERT.
-- **Logger globs**: matched against the whole logger name; `*` matches any run of
-  characters and `?` one character. Several globs are separated by commas, and an
-  entry passes when any of them matches (`BinaryView.*, *PE*`).
-- **Leave out loggers**: globs in the same form; entries of a matching logger are
-  hidden.
-- **Message regular expression**: a Python `re` pattern searched for anywhere in the
-  message (and, unless you clear that checkbox, in the stack trace), e.g.
-  `(?m)^ValueError` or `0x[0-9a-f]{8}`. Check *does NOT match* to keep only the
-  entries in which it is not found.
-- **Sessions**: Binary Ninja log session numbers separated by commas (`0, 3`). The
-  form lists the sessions whose file it knows.
-- **Thread ids**: decimal or `0x` hexadecimal thread ids separated by commas.
-- **Since** and **Until**: a time range. `-5m` is five minutes before now (for an
-  opened timeline: before its newest entry), `+12.5s` is 12.5 seconds after the start
-  of the relative timestamps, `18:20` is the most recent 18:20 at or before now (for
-  an opened timeline: at or before its newest entry), and `2026-11-29 18:20` or
-  `2026-11-29T18:20:00Z` are absolute times (local unless they name `Z` or an
-  offset). Units are `ms`, `s`, `m`, `h` and `d`.
+| Field | Accepts |
+| --- | --- |
+| Levels | Level names separated by commas or spaces (`info, error`); a trailing `+` adds every more severe level (`warning+` is WARNING, ERROR and ALERT). The levels are DEBUG, INFO, WARNING (or `warn`), ERROR and ALERT. |
+| Logger globs | Matched against the whole logger name; `*` matches any run of characters and `?` one character. Several globs are separated by commas, and an entry passes when any of them matches (`BinaryView.*, *PE*`). |
+| Leave out loggers | Globs in the same form; entries of a matching logger are hidden. |
+| Message regular expression | A Python `re` pattern searched for anywhere in the message (and, unless you clear that checkbox, in the stack trace), e.g. `(?m)^ValueError` or `0x[0-9a-f]{8}`. Check *does NOT match* to keep only the entries in which it is not found. |
+| Sessions | Binary Ninja log session numbers separated by commas (`0, 3`). The form lists the sessions whose file it knows. |
+| Thread ids | Decimal or `0x` hexadecimal thread ids separated by commas. |
+| Since, Until | A time range. `-5m` is five minutes before now (for an opened timeline: before its newest entry), `+12.5s` is 12.5 seconds after the start of the relative timestamps, `18:20` is the most recent 18:20 at or before now (for an opened timeline: at or before its newest entry), and `2026-11-29 18:20` or `2026-11-29T18:20:00Z` are absolute times (local unless they name `Z` or an offset). Units are `ms`, `s`, `m`, `h` and `d`. |
 
 Matching is case-insensitive unless you clear the checkbox. The filter also applies
 to exports and to opened timelines.
@@ -222,28 +210,30 @@ report header counts them.
 `Open Log File History` reads the log file and all its backups, newest first, and
 shows them as one chronological timeline with the number of entries per file in the
 header. Records that cannot be read (for example after a crash) are skipped and
-counted. The whole history shares the limits of one timeline (1,000,000 entries and
-512 Mi characters of text): the file that would cross them contributes its newest
-entries, older files are not loaded, and the header says both.
+counted. The whole history shares the limits of one timeline (see Export and import
+formats): the file that would cross them contributes its newest entries, older files
+are not loaded, and the header says both.
 
 ## Export and import formats
 
-- **Text**: the report lines described above, after `#` header lines that name the
-  source, the export time, the number of entries and the filter, and (for relative
-  timestamps) the time origin. `Open Saved Timeline...` reads text exports and text log
-  files back; times keep the precision they were written with, line breaks inside a
-  message come back as LF and trailing line breaks are dropped.
-- **CSV**: RFC 4180 with the header
-  `timestamp,time,level,logger,message,session,thread,sequence,stack_trace` and CRLF line
-  endings. `timestamp` is seconds since the epoch and `time` the same moment as a
-  readable ISO 8601 time with microseconds (local unless `timestampFormat` is `utc`).
-  Text fields that start with `=`, `+`, `-`, `@`, TAB, CR or `'` get a leading `'` so
-  spreadsheet programs do not evaluate them as formulas; opening the file with
-  `Open Saved Timeline...` removes that prefix again.
-- **JSON**: `{"format": "log-timeline", "version": 1, "entries": [...]}`, where every
-  entry is `{"timestamp": <seconds since the epoch>, "level", "logger", "message",
-  "session"}` plus `thread`, `sequence` and `stack_trace` when the entry has them.
-- **JSON Lines**: one entry object per line.
+A text export holds the report lines described above, after `#` header lines that name
+the source, the export time, the number of entries and the filter, and (for relative
+timestamps) the time origin. `Open Saved Timeline...` reads text exports and text log
+files back; times keep the precision they were written with, line breaks inside a
+message come back as LF and trailing line breaks are dropped.
+
+A CSV export follows RFC 4180, with the header
+`timestamp,time,level,logger,message,session,thread,sequence,stack_trace` and CRLF line
+endings. `timestamp` is seconds since the epoch and `time` the same moment as a
+readable ISO 8601 time with microseconds (local unless `timestampFormat` is `utc`).
+Text fields that start with `=`, `+`, `-`, `@`, TAB, CR or `'` get a leading `'` so
+spreadsheet programs do not evaluate them as formulas; opening the file with
+`Open Saved Timeline...` removes that prefix again.
+
+A JSON export is `{"format": "log-timeline", "version": 1, "entries": [...]}`, where
+every entry is `{"timestamp": <seconds since the epoch>, "level", "logger", "message",
+"session"}` plus `thread`, `sequence` and `stack_trace` when the entry has them. A JSON
+Lines export holds one entry object per line.
 
 Timestamps are written as the shortest decimal that converts back to the same number,
 so CSV, JSON and JSON Lines exports open again with exactly the same entries.
@@ -282,9 +272,8 @@ least the `timestamp`, `level` and `message` columns, in any order.
   (longer ones are cut with a note saying how many characters were dropped), a logger
   name with at most 256 and a session with at most 64 characters. In memory, at most
   about 256 Mi characters of text are kept regardless of the capacity.
-- A report shows at most `log_timeline.reportLimit` entries and at most 16,777,216
-  characters of entry text (the newest entries that fit); export the timeline to see
-  everything.
+- Reports are capped in entries and characters (see `log_timeline.reportLimit` under
+  Settings); export the timeline to see everything.
 - The message filter is evaluated by Python's `re` module for every entry. The Cancel
   button stops between entries, but a pathological pattern (nested quantifiers such as
   `(a+)+$`) can still take a long time on one long message.
@@ -337,8 +326,10 @@ Stack, the logrotate authors, the Python Software Foundation or OWASP.
 
 ## Requirements
 
-Binary Ninja build 10601 or newer with Python 3.10 or newer. The plugin has no
-third-party dependencies, does not use the network and does not collect telemetry.
+Binary Ninja build 10601 or newer with Python 3.10 or newer. Apart from Binary Ninja,
+the plugin needs only the Python standard library. It works offline and collects no
+telemetry; `tests/test_engineering_rules.py` checks that no plugin module imports a
+network module such as `socket`, `urllib` or `http`.
 
 ## Development
 
@@ -355,7 +346,7 @@ python -m coverage run -m pytest tests/ && python -m coverage report
 ```
 
 The tests run against a fake of the Binary Ninja API in `tests/fake_binaryninja`; its
-log listener structure is a real `ctypes` structure, so the callbacks go through genuine
+log listener structure is a real `ctypes` structure, so the callbacks go through
 ctypes marshalling. When a Binary Ninja installation is found, `tests/test_api_parity.py`
 also checks the fake and the plugin's Binary Ninja API calls against the installed
 API's Python sources. Every parser is fuzzed with at least 2,000 seeded iterations.
