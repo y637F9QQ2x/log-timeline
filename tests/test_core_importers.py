@@ -28,7 +28,7 @@ def doc(*entries: object, **extra: object) -> str:
     return json.dumps({"format": "log-timeline", "version": 1, "entries": list(entries), **extra})
 
 
-# ---------------------------------------------------------------- JSON
+# -- JSON
 
 
 def test_json_document():
@@ -214,7 +214,7 @@ def test_json_limits():
         from_json(12)  # type: ignore[arg-type]
 
 
-# ----------------------------------------------------------- JSON Lines
+# -- JSON Lines
 
 
 def test_json_lines():
@@ -258,7 +258,7 @@ def test_json_lines_encoding_and_limits():
         from_jsonl(b"\xff\xfe\x00\x00{}")
 
 
-# ----------------------------------------------------------------- CSV
+# -- CSV
 
 
 def records(data: object, **limits: int) -> list[list[str]]:
@@ -446,7 +446,7 @@ def test_csv_entry_limit():
         from_csv(text, max_entries=1)
 
 
-# ------------------------------------------------------------ detection
+# -- detection
 
 DETECTION = [
     ("[]", "json"),

@@ -254,7 +254,7 @@ def parse_globs(spec: str | None) -> tuple[str, ...]:
     return globs
 
 
-# ---------------------------------------------------------------- time bounds
+# -- time bounds
 
 
 def _offset_at(utc_offset: UtcOffset, timestamp: float) -> int:
@@ -395,7 +395,7 @@ def _coerce_bound(bound: object, name: str) -> TimeBound | None:
     return TimeBound("absolute", _clamp(float(bound)), "")
 
 
-# ------------------------------------------------------------------ coercion
+# -- coercion
 
 
 def _coerce_levels(levels: object) -> frozenset[str] | None:

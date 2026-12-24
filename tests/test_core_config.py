@@ -141,7 +141,7 @@ def test_spec_without_bounds_or_canonical_form():
     assert spec.aliases == () and "aliases" not in spec.schema()
 
 
-# ------------------------------------------------------- settings of 1.0.0
+# -- settings of 1.0.0
 
 
 def test_the_settings_group_is_the_package_name():

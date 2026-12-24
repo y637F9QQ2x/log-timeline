@@ -451,7 +451,7 @@ def test_sink_rotation_invariants(tmp_path):
     assert sink.written == 2000
 
 
-# ------------------------------------------------------- newer readers
+# -- newer readers
 
 
 def _read_result(parser: Callable[..., Any], data: Any, iteration: int, **options: Any) -> list[LogEntry] | None:
@@ -525,7 +525,7 @@ def test_streamed_json_agrees_with_the_document_parser():
     assert agreed > 0
 
 
-# ------------------------------------------------------- quoted CSV fields against a reference
+# -- quoted CSV fields against a reference
 
 QUOTE_PIECES = [b'"', b'""', b",", b"a", b"\r", b"\n", b"\r\n", "\xe9".encode("utf-8"), b"\xff"]
 
@@ -608,7 +608,7 @@ def test_quoted_csv_fields_agree_with_a_byte_by_byte_reference():
     assert accepted > ITERATIONS // 10 and refused > ITERATIONS // 10
 
 
-# ------------------------------------------------------- JSON container count against a reference
+# -- JSON container count against a reference
 
 JSON_SCAN_PIECES = ['"', "\\", "[", "{", "]", "}", "a", ",", "\n"]
 

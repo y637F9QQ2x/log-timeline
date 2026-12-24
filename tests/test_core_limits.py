@@ -77,7 +77,7 @@ def test_a_full_timeline_and_any_log_file_can_be_opened_again():
     assert importers.MAX_INPUT_BYTES <= importers.MAX_FILE_BYTES
 
 
-# ------------------------------------------------------- lenient CSV resync
+# -- lenient CSV resync
 
 
 def test_a_lenient_csv_resync_over_a_million_lines_is_linear_and_can_be_cancelled():
@@ -96,7 +96,7 @@ def test_a_lenient_csv_resync_over_a_million_lines_is_linear_and_can_be_cancelle
         importers.read_csv(data, lenient=True, progress=stop)  # empty lines report progress too
 
 
-# ------------------------------------------------------- line breaks in CSV
+# -- line breaks in CSV
 
 
 @pytest.mark.parametrize("newline", [b"\n", b"\r"], ids=["LF", "CR"])
@@ -110,7 +110,7 @@ def test_csv_with_lf_or_cr_line_breaks_is_read_in_linear_time(newline):
     assert len(entries) == rows and entries[-1].message == f"m{rows - 1}"
 
 
-# ------------------------------------------------------- streamed JSON documents
+# -- streamed JSON documents
 
 
 def write_streamed(tmp_path, monkeypatch, text: str, name: str = "big.json"):
@@ -203,7 +203,7 @@ def test_running_out_of_memory_while_counting_containers_is_a_limit_error(monkey
         importers.read_json(b"[1]")
 
 
-# ------------------------------------------------------- escapes cost bounded memory
+# -- escapes cost bounded memory
 
 
 def peak_while(call: Callable[[], object]) -> tuple[object, int]:
@@ -295,7 +295,7 @@ def test_streamed_members_with_strings_of_escapes_count_only_real_containers(chu
         stream(outside)
 
 
-# ------------------------------------------------------- progress and Cancel
+# -- progress and Cancel
 
 
 def stop(done: int, total: int) -> None:

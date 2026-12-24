@@ -56,7 +56,7 @@ class Blocker:
         self.real(source, target)
 
 
-# ------------------------------------------------------- postponed rotation
+# -- postponed rotation
 
 
 def test_a_held_log_file_postpones_the_rotation_instead_of_stopping_the_sink(tmp_path, monkeypatch):
@@ -282,7 +282,7 @@ def test_a_reader_holding_a_file_without_backups_does_not_stop_the_truncation(tm
     sink.close()
 
 
-# ------------------------------------------------------------- batched writes
+# -- batched writes
 
 
 def test_write_many_writes_a_batch_in_order_across_rotations(tmp_path):
@@ -326,7 +326,7 @@ def test_a_backup_deleted_during_the_rotation_is_a_gap_more(tmp_path, monkeypatc
     sink.close()
 
 
-# ----------------------------------------------- dropping without deleting
+# -- dropping without deleting
 
 
 def forbid_deletion(monkeypatch: pytest.MonkeyPatch) -> None:

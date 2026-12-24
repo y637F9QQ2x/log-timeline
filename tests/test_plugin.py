@@ -73,7 +73,7 @@ def body_lines(report: dict) -> list[str]:
     return body.splitlines()
 
 
-# ------------------------------------------------------------- capture
+# -- capture
 
 
 def test_startup_starts_capturing(controller):
@@ -128,7 +128,7 @@ def test_clear_entries(controller):
     assert "cannot be undone" in question["text"]
 
 
-# ------------------------------------------------------------- settings
+# -- settings
 
 
 def test_settings_are_applied(controller):
@@ -153,7 +153,7 @@ def test_invalid_settings_are_reported_once(controller):
     assert controller.buffer.max_size == 100
 
 
-# ---------------------------------------------------------------- reports
+# -- reports
 
 
 def test_show_timeline_report(controller):
@@ -250,7 +250,7 @@ def test_timeline_for_a_view_without_a_session(controller):
     assert last_report()["title"] == "Log Timeline"
 
 
-# ---------------------------------------------------------------- filters
+# -- filters
 
 
 def form_answer(
@@ -316,7 +316,7 @@ def test_cancelling_the_filter_form_changes_nothing(controller):
     assert controller.filter.is_empty and bn.reports == [] and bn.message_boxes == []
 
 
-# ----------------------------------------------------------------- exports
+# -- exports
 
 
 @pytest.mark.parametrize(
@@ -400,7 +400,7 @@ def test_export_failures_are_shown(controller, tmp_path):
     assert bn.message_boxes[-1]["icon"] == bn.MessageBoxIcon.ErrorIcon
 
 
-# ------------------------------------------------------------ saved files
+# -- saved files
 
 SAVED = [
     LogEntry(1_000_000_000.0, "info", "Saved", "first", "1"),
@@ -477,7 +477,7 @@ def test_open_saved_can_be_cancelled(controller):
     assert bn.reports == [] and bn.BackgroundTaskThread.started == []
 
 
-# ---------------------------------------------------------------- log file
+# -- log file
 
 
 def test_log_file_in_the_user_folder(make_controller, tmp_path):
@@ -570,7 +570,7 @@ def test_shutdown_stops_everything(make_controller, monkeypatch):
     controller.shutdown()  # errors are swallowed at exit
 
 
-# ------------------------------------------------------------- helpers
+# -- helpers
 
 
 def test_local_utc_offset(monkeypatch):

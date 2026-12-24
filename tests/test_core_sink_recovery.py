@@ -19,7 +19,7 @@ def read(path: object) -> bytes:
         return handle.read()
 
 
-# ------------------------------------------------------------- torn records
+# -- torn records
 
 
 def test_a_torn_json_line_is_cut_away_before_appending(tmp_path):
@@ -164,7 +164,7 @@ def test_reopening_a_healthy_file_changes_nothing(tmp_path):
     assert read(path).startswith(before)
 
 
-# ------------------------------------------------------------------ locking
+# -- locking
 
 
 def test_a_second_sink_on_the_same_file_falls_back_to_its_own_file(tmp_path):
@@ -271,7 +271,7 @@ def test_a_text_log_file_opens_again(tmp_path):
     assert load_file(path).entries == entries
 
 
-# ------------------------------------------------------------ chunked writes
+# -- chunked writes
 
 
 def test_write_chunks_atomic(tmp_path):

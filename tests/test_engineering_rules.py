@@ -124,7 +124,7 @@ def test_the_package_name_is_never_hardcoded(path):
     if _rel(path) == "log_timeline/core/config.py":
         group = _settings_group_definition(tree)
         assert group is not None, "core/config.py defines GROUP = 'log_timeline'"
-        allowed.add(group)  # the settings group is the package name by the suite's rule; keys derive from it
+        allowed.add(group)  # the settings group is the package name; its keys derive from it
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in allowed:
             assert "log_timeline" not in node.value, f"{_rel(path)}:{node.lineno} hardcodes the package name"

@@ -1,7 +1,7 @@
 """bn_adapter against the fake Binary Ninja API.
 
 The fake ``_binaryninjacore.BNLogListener`` is a real ctypes structure, so these
-tests exercise the genuine callback marshalling (``bytes`` for ``char*``, ``None``
+tests exercise the same callback marshalling (``bytes`` for ``char*``, ``None``
 for NULL) that Binary Ninja's core uses.
 """
 
@@ -44,7 +44,7 @@ def capture(buffer, clock):
     capture.stop()
 
 
-# ------------------------------------------------------------ conversion
+# -- conversion
 
 
 @pytest.mark.parametrize(
@@ -112,7 +112,7 @@ def test_view_names_drop_the_directory_on_every_platform(filename):
     assert adapter.view_name(view) == "sample.exe"
 
 
-# ------------------------------------------------------------- the core API
+# -- the core API
 
 
 def test_load_core_returns_the_core_module():
@@ -144,7 +144,7 @@ def test_check_core_requires_the_listener_api():
         adapter.check_core(types.SimpleNamespace(BNLogListener=object, BNRegisterLogListener=1, BNUnregisterLogListener=1))
 
 
-# ------------------------------------------------------------- the capture
+# -- the capture
 
 
 def test_start_registers_one_complete_listener(capture):
@@ -458,7 +458,7 @@ def test_concurrent_logging_from_many_threads(capture, buffer):
         assert indexes == sorted(indexes)
 
 
-# ------------------------------------------------------ settings and dialogs
+# -- settings and dialogs
 
 
 def register_specs() -> None:
@@ -485,7 +485,7 @@ def test_read_settings_skips_what_cannot_be_read():
     assert "log_timeline.capacity" not in adapter.read_settings(SETTINGS)
 
 
-# ------------------------------------------------- settings of version 1.0.0
+# -- settings of version 1.0.0
 
 
 def register_old_specs(**values: object) -> None:
@@ -735,7 +735,7 @@ def test_sinks_that_fail_to_close_are_detached_quietly(tmp_path, capture):
     assert capture.sink is None
 
 
-# ------------------------------------------------- the background log file writer
+# -- the background log file writer
 
 
 def test_logging_threads_only_queue_entries_for_the_log_file(tmp_path, capture, buffer):

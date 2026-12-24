@@ -89,7 +89,7 @@ def _compile_escaper(extra: str) -> re.Pattern[str]:
     chars = _INVISIBLE + re.escape(extra)
     # A backslash is doubled only where it would otherwise start an escape sequence:
     # before another backslash, before a character that is escaped, or before text
-    # that looks like an escape.  Every other backslash (Windows paths!) stays as is.
+    # that looks like an escape.  Every other backslash (as in Windows paths) stays as is.
     return re.compile(f"(?P<char>[{chars}])|\\\\(?=\\\\|[{chars}]|{_HEX_ESCAPE})")
 
 

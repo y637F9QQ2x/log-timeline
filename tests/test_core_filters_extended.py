@@ -34,7 +34,7 @@ def messages(entries: list[LogEntry]) -> list[str]:
     return [entry.message for entry in entries]
 
 
-# ---------------------------------------------------------------- parsing
+# -- parsing
 
 
 @pytest.mark.parametrize(
@@ -143,7 +143,7 @@ def test_parse_globs_and_sessions_with_hashes():
     assert parse_sessions("#3, #0 7") == {"3", "0", "7"}
 
 
-# --------------------------------------------------------------- matching
+# -- matching
 
 
 def test_several_logger_globs_are_ored():
@@ -250,7 +250,7 @@ def test_new_criteria_take_part_in_equality():
     assert LogFilter(exclude_loggers="a") != LogFilter(logger_pattern="a")
 
 
-# --------------------------------------------------------------- progress
+# -- progress
 
 
 def test_apply_reports_progress_and_can_be_cancelled():

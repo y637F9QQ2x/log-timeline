@@ -15,7 +15,7 @@ from log_timeline.core.models import MAX_MESSAGE_CHARS, MAX_THREAD_ID, LogEntry,
 from log_timeline.core.ringbuffer import RingBuffer
 
 
-# ------------------------------------------------------------------ models
+# -- models
 
 
 def test_new_fields_default_to_unknown():
@@ -53,7 +53,7 @@ def test_identity_includes_the_new_fields_but_not_the_monotonic_reading():
         assert base != dataclasses.replace(base, **change)
 
 
-# --------------------------------------------------------------- precision
+# -- precision
 
 
 @pytest.mark.parametrize(
@@ -97,7 +97,7 @@ def test_thread_ids_are_shown_on_request():
     assert "T" not in format_entry(LogEntry(0, "info", "x", "m", "0"), show_thread=True).split("[")[0][-3:]
 
 
-# ----------------------------------------------------------------- exports
+# -- exports
 
 
 def test_optional_keys_are_written_only_when_set():
@@ -125,7 +125,7 @@ def test_streamed_writers_report_progress():
     assert "".join(iter_json(entries[:2], indent=None)) == to_json(entries[:2], indent=None)
 
 
-# ---------------------------------------------------------------- settings
+# -- settings
 
 
 def test_new_settings():

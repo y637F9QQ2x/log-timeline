@@ -286,7 +286,7 @@ class _Collector:
         )
 
 
-# --------------------------------------------------------------------- JSON
+# -- JSON
 
 _TOO_DEEP = f"the JSON nesting is deeper than {MAX_JSON_DEPTH} levels"
 # A string literal (the closing quote is optional, so an unterminated string can never
@@ -772,7 +772,7 @@ def _stream_json(source: LineSource, collector: _Collector) -> None:
         raise stream.error("Extra data")
 
 
-# ----------------------------------------------------------- JSON Lines
+# -- JSON Lines
 
 
 def read_jsonl(
@@ -846,7 +846,7 @@ def from_jsonl(
     return read_jsonl(data, max_entries=max_entries, max_bytes=max_bytes, max_line_bytes=max_line_bytes).entries
 
 
-# ---------------------------------------------------------------------- CSV
+# -- CSV
 
 
 def _csv_fields(record: bytes, *, base: int, line: int, max_fields: int, max_field_bytes: int) -> tuple[list[str], int, int]:
@@ -1187,7 +1187,7 @@ def from_csv(
     return read_csv(data, protect_formulas=protect_formulas, max_entries=max_entries, max_bytes=max_bytes).entries
 
 
-# --------------------------------------------------------------------- text
+# -- text
 
 
 def read_text(
@@ -1312,7 +1312,7 @@ def from_text(data: Source, *, max_entries: int = MAX_ENTRIES, max_bytes: int = 
     return read_text(data, max_entries=max_entries, max_bytes=max_bytes).entries
 
 
-# ------------------------------------------------------------------ dispatch
+# -- dispatch
 
 
 def _sniff_object(head: bytes) -> str:

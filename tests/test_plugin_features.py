@@ -85,7 +85,7 @@ def last_prompt(kind: str) -> tuple:
     return [details for name, details in bn.prompts if name == kind][-1]
 
 
-# --------------------------------------------------------------- new entries
+# -- new entries
 
 
 def test_show_new_entries(controller):
@@ -109,7 +109,7 @@ def test_show_new_entries(controller):
     assert header(last_report())[0] == "0 of 1 new entries match the filter: levels WARNING, ERROR, ALERT"
 
 
-# ------------------------------------------------------------ pause markers
+# -- pause markers
 
 
 def test_pauses_are_recorded_whatever_the_minimum_level(make_controller):
@@ -133,7 +133,7 @@ def test_pause_history_is_bounded(controller):
     assert len(controller.pauses) == plugin.MAX_PAUSES
 
 
-# -------------------------------------------------------------------- clear
+# -- clear
 
 
 def test_clear_asks_first_and_can_be_declined(controller):
@@ -172,7 +172,7 @@ def test_clear_without_a_ui_needs_no_confirmation(controller):
     assert [entry.message for entry in controller.buffer.entries()] == ["Cleared 1 captured entry"]
 
 
-# ------------------------------------------------------------ report header
+# -- report header
 
 
 def test_level_note_when_the_filter_wants_uncaptured_levels(controller):
@@ -239,7 +239,7 @@ def test_stack_traces_can_be_hidden_in_reports(make_controller):
     assert body(last_report())[1:2] == ["    | Trace"]  # captured all along
 
 
-# ---------------------------------------------------------------- settings
+# -- settings
 
 
 def test_changed_settings_are_announced_but_not_at_load(make_controller):
@@ -287,7 +287,7 @@ def test_settings_are_applied_without_a_command(make_controller):
     assert controller._watcher is None and watcher is not None and not watcher.running
 
 
-# ----------------------------------------------------------------- log file
+# -- log file
 
 
 def test_restart_log_file(make_controller, tmp_path):
@@ -340,7 +340,7 @@ def test_log_file_status_mentions_a_lock_fallback_and_a_repair(make_controller, 
     assert other.repaired is not None and "removed an incomplete last record" in other.repaired
 
 
-# ------------------------------------------------------------------ exports
+# -- exports
 
 
 def test_nothing_to_export(controller, tmp_path):
@@ -523,7 +523,7 @@ def test_relative_filter_bounds_without_an_origin_are_reported(controller, tmp_p
     assert bn.message_boxes[-1]["text"].startswith("The filter cannot be applied: +5s counts from the time origin")
 
 
-# ---------------------------------------------------------------- filtering
+# -- filtering
 
 
 def test_filter_form_with_the_new_fields(controller, tmp_path):
@@ -590,7 +590,7 @@ def test_show_opened_without_a_timeline(controller):
     assert bn.message_boxes[-1]["text"] == "No saved timeline is open."
 
 
-# ---------------------------------------------------------- opening files
+# -- opening files
 
 
 def test_open_a_text_export_and_a_text_log_file(make_controller, tmp_path):
@@ -708,7 +708,7 @@ def test_unreadable_files_get_no_lenient_offer(controller, tmp_path, monkeypatch
     assert bn.message_boxes[-1]["buttons"] == bn.MessageBoxButtonSet.OKButtonSet
 
 
-# ---------------------------------------------------------- log file history
+# -- log file history
 
 
 def test_open_log_file_history(make_controller, tmp_path):
@@ -970,7 +970,7 @@ def test_history_flushes_the_live_log_file(make_controller, tmp_path, monkeypatc
     assert messages(last_report()) == ["live"]
 
 
-# ----------------------------------------------------------- registration
+# -- registration
 
 
 def test_register_listens_for_views_and_watches_settings(monkeypatch, tmp_path):
@@ -996,7 +996,7 @@ def test_register_listens_for_views_and_watches_settings(monkeypatch, tmp_path):
         target.shutdown()  # type: ignore[union-attr]
 
 
-# ------------------------------------------------- races, log file status, wording
+# -- races, log file status, wording
 
 
 def test_an_entry_captured_while_a_report_is_prepared_is_a_new_entry_afterwards(controller, monkeypatch):

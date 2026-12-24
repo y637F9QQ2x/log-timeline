@@ -1065,7 +1065,7 @@ class Controller:
         adapter.run_in_background(f"Log Timeline: exporting {kind}", work)
 
 
-# --------------------------------------------------------------- registration
+# -- registration
 
 COMMANDS: tuple[tuple[str, str, str, str, str | None], ...] = (
     ("global", "Show Timeline", "Show the captured log messages that match the filter", "show_timeline", None),

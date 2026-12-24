@@ -93,7 +93,7 @@ class CaptureUnavailable(RuntimeError):
     """This Binary Ninja build does not expose the log listener C API."""
 
 
-# ----------------------------------------------------------------- conversion
+# -- conversion
 
 
 def decode_bn_string(value: object) -> str:
@@ -186,7 +186,7 @@ def register_view_listener(callback: Callable[[Any], None]) -> bool:
     return True
 
 
-# -------------------------------------------------------------- log capture
+# -- log capture
 
 
 def check_core(core: Any) -> Any:
@@ -576,7 +576,7 @@ class LogCapture:
         return self._min_rank
 
 
-# ------------------------------------------------------------------ settings
+# -- settings
 
 
 def read_settings(specs: Sequence[SettingSpec]) -> dict[str, object]:
@@ -700,7 +700,7 @@ class Periodic:
                     log_error("Log Timeline could not apply the settings:\n" + traceback.format_exc())
 
 
-# ------------------------------------------------------------------------ UI
+# -- UI
 
 
 def ui_enabled() -> bool:

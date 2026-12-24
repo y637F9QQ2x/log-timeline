@@ -46,7 +46,7 @@ def stream_json(text: str, *, chunk: int = 5, max_entries: int = MAX_ENTRIES) ->
     return collector.entries
 
 
-# ------------------------------------------------------------ optional fields
+# -- optional fields
 
 
 def test_optional_fields_round_trip_in_every_structured_format():
@@ -94,7 +94,7 @@ def test_csv_time_column_is_informational():
     assert from_csv(text) == [LogEntry(1.5, "info", message="m")]
 
 
-# ----------------------------------------------------------- streaming JSON
+# -- streaming JSON
 
 
 def test_streamed_json_equals_the_whole_document_parser():
@@ -199,7 +199,7 @@ def test_a_large_json_file_is_streamed(tmp_path, monkeypatch):
     assert load_file(path).entries == [ENTRIES[0]] and called
 
 
-# --------------------------------------------------------------- load_file
+# -- load_file
 
 
 @pytest.mark.parametrize(
@@ -333,7 +333,7 @@ def test_entry_and_character_budgets(tmp_path):
         read_json(to_json(ENTRIES), max_entries=2)
 
 
-# ------------------------------------------------- incomplete last records
+# -- incomplete last records
 
 
 def test_an_incomplete_last_json_line_is_ignored_and_reported():

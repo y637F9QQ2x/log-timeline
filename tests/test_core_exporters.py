@@ -54,7 +54,7 @@ EDGE_CASES = [
 ]
 
 
-# ---------------------------------------------------------------- text
+# -- text
 
 
 def test_text_is_one_formatted_entry_per_line():
@@ -73,7 +73,7 @@ def test_text_of_nothing_is_empty():
     assert to_text([]) == ""
 
 
-# ----------------------------------------------------------------- CSV
+# -- CSV
 
 
 def test_csv_layout_follows_rfc_4180():
@@ -121,7 +121,7 @@ def test_formula_prefixes_cover_the_owasp_list():
     assert {"=", "+", "-", "@", "\t", "\r"} <= FORMULA_PREFIXES
 
 
-# ---------------------------------------------------------------- JSON
+# -- JSON
 
 
 def test_json_document_layout():
@@ -188,7 +188,7 @@ def test_writers_accept_any_iterable():
         json_line("entry")  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------- round trips
+# -- round trips
 
 
 def test_json_round_trip():

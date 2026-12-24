@@ -1,6 +1,6 @@
 """Fake of the log listener part of ``binaryninja._binaryninjacore``.
 
-``BNLogListener`` is a genuine :mod:`ctypes` structure with exactly the layout of
+``BNLogListener`` is a real :mod:`ctypes` structure with exactly the layout of
 the real one (tests/test_api_parity.py compares the definitions), so when
 :func:`dispatch` calls a registered listener the plugin's callbacks go through real
 ctypes marshalling: ``char*`` arrives as ``bytes`` (or ``None`` for NULL), sizes and

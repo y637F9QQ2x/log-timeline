@@ -110,7 +110,7 @@ __all__ = [
 
 FAKE = True
 
-# ------------------------------------------------------------ process state
+# -- process state
 
 _ui_enabled = True
 _user_directory: str | None = None
@@ -172,7 +172,7 @@ def run_pending_jobs() -> int:
     return count
 
 
-# ---------------------------------------------------------- BinaryViewEvent
+# -- BinaryViewEvent
 
 
 class BinaryViewEvent:
@@ -203,7 +203,7 @@ class BinaryViewEvent:
         return count
 
 
-# ------------------------------------------------------------- PluginCommand
+# -- PluginCommand
 
 
 class PluginCommand:
@@ -268,7 +268,7 @@ class PluginCommand:
         return True if is_valid is None else bool(is_valid(*args))
 
 
-# ------------------------------------------------------------------- Settings
+# -- Settings
 
 _SCHEMA_KEYS = {
     "title",
@@ -459,7 +459,7 @@ class Settings:
         return key in Settings.schema
 
 
-# ---------------------------------------------------------- background tasks
+# -- background tasks
 
 
 class BackgroundTask:
@@ -528,7 +528,7 @@ class BackgroundTaskThread(BackgroundTask):
         pass
 
 
-# ---------------------------------------------------------------- interaction
+# -- interaction
 
 reports: list[dict[str, Any]] = []
 message_boxes: list[dict[str, Any]] = []
@@ -698,7 +698,7 @@ def get_form_input(fields: list[Any], title: str) -> bool:
     return True
 
 
-# ----------------------------------------------------------- binary views
+# -- binary views
 
 
 class FileMetadata:
@@ -981,7 +981,7 @@ FakeBinaryView = BinaryView
 FakeFileMetadata = FileMetadata
 
 
-# ---------------------------------------------------------------------- reset
+# -- reset
 
 
 def reset() -> None:

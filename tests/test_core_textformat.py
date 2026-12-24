@@ -23,7 +23,7 @@ def normalised(text: str) -> str:
     return "\n".join(text.rstrip("\r\n").replace("\r\n", "\n").replace("\r", "\n").split("\n"))
 
 
-# ------------------------------------------------------------- escaping
+# -- escaping
 
 
 @pytest.mark.parametrize(
@@ -121,7 +121,7 @@ def test_escaping_round_trips_random_text():
         assert unescape_text(escape_text(text, extra)) == text.replace("\ud800", "\ud800"), repr(text)
 
 
-# --------------------------------------------------------- record layout
+# -- record layout
 
 
 def test_records_are_unambiguous():
@@ -162,7 +162,7 @@ def test_traces_can_be_hidden():
     assert format_entry(entry).endswith("\n    | Trace")
 
 
-# ---------------------------------------------------------- reading text
+# -- reading text
 
 
 def test_text_round_trips_random_entries():
@@ -341,7 +341,7 @@ def test_lenient_reading_skips_records_whose_fields_are_invalid():
     assert "thread" in (result.first_problem or "")
 
 
-# ------------------------------------------------------ bounded record builder
+# -- bounded record builder
 
 FIELDS = {"timestamp": 0.0, "level": "INFO", "logger": "a", "session": "0", "thread": None}
 
@@ -397,7 +397,7 @@ def test_a_record_with_100000_continuation_lines_needs_little_memory():
     assert peak < 4 * 1024 * 1024  # every line used to be kept: more than 20 MB
 
 
-# ------------------------------------------------------ relative times
+# -- relative times
 
 
 def test_a_relative_time_with_too_many_digits_is_a_parse_error():

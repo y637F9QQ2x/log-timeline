@@ -953,7 +953,7 @@ def write_chunks_atomic(path: str | os.PathLike[str], chunks: Iterable[str]) -> 
     return size
 
 
-# --------------------------------------------------------------- reading files
+# -- reading files
 
 
 def _check_regular(handle: BinaryIO, name: str) -> os.stat_result:
